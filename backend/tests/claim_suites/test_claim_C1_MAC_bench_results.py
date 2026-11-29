@@ -27,6 +27,7 @@ from noesis.kernel.capabilities import CapabilityToken
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
+
     pass
 
 
@@ -125,10 +126,7 @@ class TestClaimC1MACBenchResults:
         )
         resp = test_client.get(ENDPOINT, headers=headers)
 
-        assert resp.status_code == 200, (
-            f"ALLOW path must return 200 with {REQUIRED_CAP} capability; "
-            f"got {resp.status_code}: {resp.text[:300]}"
-        )
+        assert resp.status_code == 200, f"ALLOW path must return 200 with {REQUIRED_CAP} capability; got {resp.status_code}: {resp.text[:300]}"
         body = resp.json()
         assert body.get("ok") is True, "Envelope ok must be True on ALLOW path"
         assert "data" in body
@@ -159,16 +157,11 @@ class TestClaimC1MACBenchResults:
         )
         resp = test_client.get(ENDPOINT, headers=headers)
 
-        assert resp.status_code == 403, (
-            f"DENY path must return 403 when {REQUIRED_CAP} is absent; "
-            f"got {resp.status_code} — gate not enforced?"
-        )
+        assert resp.status_code == 403, f"DENY path must return 403 when {REQUIRED_CAP} is absent; got {resp.status_code} — gate not enforced?"
         body = resp.json()
         assert body.get("ok") is False, "DENY envelope must carry ok=false"
         err = body.get("error") or ""
-        assert REQUIRED_CAP in err or "capability" in err.lower(), (
-            f"DENY error must name the missing cap '{REQUIRED_CAP}'; got: {err}"
-        )
+        assert REQUIRED_CAP in err or "capability" in err.lower(), f"DENY error must name the missing cap '{REQUIRED_CAP}'; got: {err}"
 
     # ------------------------------------------------------------------
     # Test 3: DENY — token TTL expired / invalid signature → 403
@@ -196,9 +189,7 @@ class TestClaimC1MACBenchResults:
         )
         resp = test_client.get(ENDPOINT, headers=headers_expired)
 
-        assert resp.status_code == 403, (
-            f"Expired token must yield 403; got {resp.status_code}"
-        )
+        assert resp.status_code == 403, f"Expired token must yield 403; got {resp.status_code}"
         body = resp.json()
         assert body.get("ok") is False
 
@@ -210,16 +201,19 @@ class TestClaimC1MACBenchResults:
             workspace_id=token.workspace_id or "bench-audit-ws",
         )
         resp2 = test_client.get(ENDPOINT, headers=headers_badsig)
-        assert resp2.status_code == 403, (
-            f"Tampered-sig token must yield 403; got {resp2.status_code}"
-        )
+        assert resp2.status_code == 403, f"Tampered-sig token must yield 403; got {resp2.status_code}"
         body2 = resp2.json()
         assert body2.get("ok") is False
-        assert (body2.get("error") or "").lower() in {
-            "invalid_token",
-            "token_invalid",
-            "unauthorized",
-        } or "signature" in (body2.get("error") or "").lower() or "mac" in (body2.get("error") or "").lower()
+        assert (
+            (body2.get("error") or "").lower()
+            in {
+                "invalid_token",
+                "token_invalid",
+                "unauthorized",
+            }
+            or "signature" in (body2.get("error") or "").lower()
+            or "mac" in (body2.get("error") or "").lower()
+        )
 
     # ------------------------------------------------------------------
     # Test 4: DENY — bench.* wildcard with explicit DENY (negative) mask
@@ -248,12 +242,9 @@ class TestClaimC1MACBenchResults:
         resp = test_client.get(ENDPOINT, headers=headers)
 
         assert resp.status_code == 403, (
-            f"DENY mask bench.* must override allow of {REQUIRED_CAP}; "
-            f"got {resp.status_code} — negative-capability precedence broken?"
+            f"DENY mask bench.* must override allow of {REQUIRED_CAP}; got {resp.status_code} — negative-capability precedence broken?"
         )
         body = resp.json()
         assert body.get("ok") is False
         err = body.get("error") or ""
-        assert "deny" in err.lower() or "forbidden" in err.lower(), (
-            f"DENY-mask rejection must mention deny/forbidden; got: {err}"
-        )
+        assert "deny" in err.lower() or "forbidden" in err.lower(), f"DENY-mask rejection must mention deny/forbidden; got: {err}"

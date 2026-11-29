@@ -1,7 +1,8 @@
 /**
- * Backend API base URL resolution — used by `src/lib/api/client.ts`.
- * Order: (1) window injected at runtime, (2) NEXT_PUBLIC_API_BASE (default:
- * /api/backend/v1 which is rewritten to BACKEND_BASE_URL via next.config).
+ * Backend API base URL resolution.
+ * NEXT_PUBLIC_API_BASE (default: /api/backend, which next.config rewrites to
+ * BACKEND_BASE_URL).  Callers pass full backend paths such as
+ * "/v1/conversations" or "/api/bench/results".
  */
 import { toast } from "sonner";
 
@@ -10,7 +11,7 @@ export const API_BASE: string = (() => {
     const val = globalThis.process.env.NEXT_PUBLIC_API_BASE;
     if (val) return val;
   }
-  return "/api/backend/v1";
+  return "/api/backend";
 })();
 
 export interface ApiError {
@@ -49,7 +50,9 @@ export async function requestJson<T = unknown>(
     const detail =
       body && typeof body === "object" && "detail" in body
         ? (body as { detail?: unknown }).detail
-        : body;
+        : isEnvelope(body)
+          ? body.error ?? body
+          : body;
     const detailText = typeof detail === "string" ? detail : typeof detail === "number" ? String(detail) : undefined;
     if (!init?.silent) {
       emitHttpToast(res.status, detailText);
@@ -57,7 +60,26 @@ export async function requestJson<T = unknown>(
     throw new HttpError(res.status, detail, detailText);
   }
 
+  // Every backend JSON route answers with {ok, data, error, request_id, meta};
+  // hand callers the payload, not the wrapper.
+  if (isEnvelope(body)) return body.data as T;
   return body as T;
+}
+
+interface Envelope {
+  readonly ok: boolean;
+  readonly data?: unknown;
+  readonly error?: string | null;
+}
+
+export function isEnvelope(body: unknown): body is Envelope {
+  return (
+    !!body &&
+    typeof body === "object" &&
+    !Array.isArray(body) &&
+    typeof (body as { ok?: unknown }).ok === "boolean" &&
+    ("data" in body || "error" in body)
+  );
 }
 
 // ---------------------------------------------------------------------------

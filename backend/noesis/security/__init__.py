@@ -244,10 +244,7 @@ class JWTService:
         extra: dict[str, Any] | None = None,
     ) -> str:
         now = now or datetime.now(tz=UTC)
-        if kind == "access":
-            ttl = self.access_ttl
-        else:
-            ttl = self.refresh_ttl
+        ttl = self.access_ttl if kind == "access" else self.refresh_ttl
         payload: dict[str, Any] = {
             "iss": self.issuer,
             "aud": self.audiences[0] if len(self.audiences) == 1 else list(self.audiences),
@@ -402,10 +399,7 @@ class InMemoryRateLimiter(RateLimitPort):
         with self._lock:
             self._prune_locked(key, cutoff)
             entry = self._buckets.get(key)
-            if entry:
-                count = len(entry.calls)
-            else:
-                count = 0
+            count = len(entry.calls) if entry else 0
             oldest = entry.calls[0] if entry and entry.calls else None
             return {
                 "count": count,

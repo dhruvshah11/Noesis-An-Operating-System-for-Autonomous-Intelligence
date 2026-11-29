@@ -3,7 +3,7 @@ name = "noesis"
 version = "0.1.0"
 description = "Noesis - An Operating System for Autonomous Intelligence"
 readme = "README.md"
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.12,<3.14"
 license = { text = "MIT" }
 authors = [
     { name = "Noesis Contributors" },
@@ -15,8 +15,6 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -38,7 +36,7 @@ dependencies = [
     "anthropic>=0.37.0",
     "google-generativeai>=0.8.0",
     "httpx>=0.27.0",
-    "sqlalchemy>=2.0.35",
+    "sqlalchemy[asyncio]>=2.0.35",
     "aiosqlite>=0.20.0",
     "qdrant-client>=1.11.0",
     "redis>=5.0.0",
@@ -75,10 +73,8 @@ docs = [
     "mkdocs>=1.6.0",
     "mkdocs-material>=9.5.0",
 ]
-security = [
-    "syft",
-    "trivy",
-]
+# SBOM tooling (syft, trivy) are standalone CLIs, not PyPI packages —
+# install them from their release binaries (see docs/eval/DOCKER_SBOM_RC2_INSTALL_PLAYBOOK.md).
 
 [project.scripts]
 noesis = "noesis.cli:main"
@@ -145,6 +141,8 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+# Claim-suite test modules are named after thesis claim IDs (C1/MAC).
+"tests/claim_suites/*.py" = ["N999"]
 # Corpus generator contains 50 long-form task strings in dataclass literals.
 # Line-length is structural content, not logic — ignore E501/W505 to keep
 # each task's natural-language text on 1 line per column (readable grep).

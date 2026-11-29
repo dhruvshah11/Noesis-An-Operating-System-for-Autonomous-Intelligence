@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
 class CapabilityTokenPayload(BaseModel):
     """JSON payload we expect inside the b64 token after HMAC passes."""
+
     owner: str = Field(..., min_length=1)
     workspace_id: str = Field(..., min_length=1)
     expires_at_unix_s: int = Field(..., ge=1700000000)
@@ -162,10 +163,7 @@ def requires_capabilities(*required: str) -> Callable[..., None]:
         if x_noesis_capability_token is None or not x_noesis_capability_token.strip():
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=(
-                    "C1_DENY_MISSING_CAP: missing X-Noesis-Capability-Token header "
-                    "(MAC-gated endpoint requires a signed capability token)"
-                ),
+                detail=("C1_DENY_MISSING_CAP: missing X-Noesis-Capability-Token header (MAC-gated endpoint requires a signed capability token)"),
             )
 
         header_value = x_noesis_capability_token.strip()

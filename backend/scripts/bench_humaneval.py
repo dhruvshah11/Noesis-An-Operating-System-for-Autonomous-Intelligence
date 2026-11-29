@@ -472,14 +472,16 @@ def main(argv: list[str] | None = None) -> int:
         pass_rate = (n_correct / n_samples) if n_samples > 0 else 0.0
         pass_at_1_bucketed = 1 if any(c for c in compiles) else 0
         codename = tid.split("/")[-1] if "/" in tid else tid
-        bucket_rows.append({
-            "codename": codename,
-            "task_id": tid,
-            "pass_rate": round(pass_rate, 6),
-            "n_samples": n_samples,
-            "pass_at_1_bucketed": pass_at_1_bucketed,
-            "_sort_key": (-n_correct, tid),
-        })
+        bucket_rows.append(
+            {
+                "codename": codename,
+                "task_id": tid,
+                "pass_rate": round(pass_rate, 6),
+                "n_samples": n_samples,
+                "pass_at_1_bucketed": pass_at_1_bucketed,
+                "_sort_key": (-n_correct, tid),
+            }
+        )
     bucket_rows.sort(key=lambda r: r["_sort_key"])
     for rank, r in enumerate(bucket_rows):
         r["rank"] = rank
@@ -488,13 +490,21 @@ def main(argv: list[str] | None = None) -> int:
         writer = csv.writer(f)
         writer.writerow(["codename", "task_id", "pass_rate", "n_samples", "rank", "pass_at_1_bucketed"])
         for r in bucket_rows:
-            writer.writerow([
-                r["codename"], r["task_id"], r["pass_rate"], r["n_samples"], r["rank"], r["pass_at_1_bucketed"],
-            ])
+            writer.writerow(
+                [
+                    r["codename"],
+                    r["task_id"],
+                    r["pass_rate"],
+                    r["n_samples"],
+                    r["rank"],
+                    r["pass_at_1_bucketed"],
+                ]
+            )
     print(f"[paper_table] Wrote: humaneval_paper_table3_buckets.csv — {len(bucket_rows)} rows")
 
     try:
         from noesis.benchmarks.stats import aggregate_run_and_write_json
+
         stats_result = aggregate_run_and_write_json(outdir=args.outdir)
         print(f"\n[stats] Wrote paper tables: {stats_result.get('tables_path')!r}")
     except Exception as exc:  # pragma: no cover - best-effort, harness shouldn't fail if stats fail

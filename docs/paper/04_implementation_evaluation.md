@@ -1,5 +1,11 @@
 # 4. Implementation and Evaluation (CODS-COMAD 2027 §4 · pages 3–5 · 800 words target)
 
+> **STATUS: UNVERIFIED — DO NOT SUBMIT THESE NUMBERS AS MEASURED.**
+> The result tables in this file were written before the evaluation harness existed and are not
+> reproduced by any run committed to this repository (see `final_documentation/README.md` and SRS Appendix F).
+> They will be replaced by numbers regenerated from `backend/scripts/run_w7_weekend.py` outputs
+> under `docs/eval/` once the corrected harness (tests actually executed) has been run.
+
 > Paper-ready ACM SIGCONF style · Three subsections §4.1 C1, §4.2 C2, §4.3 C3 with concrete metrics
 
 ## 4.1 C1 — Six-Tier Memory Promotion: Ablation vs Flat Baseline

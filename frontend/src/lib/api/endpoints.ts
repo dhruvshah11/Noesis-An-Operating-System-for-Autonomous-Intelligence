@@ -37,7 +37,7 @@ export async function fetchObservability(
   const q = new URLSearchParams({ window_s: String(window_s) });
   const init: { token?: string | null } = {};
   if (typeof token !== "undefined") init.token = token;
-  const raw = await requestJson(`/observability/summary?${q.toString()}`, init);
+  const raw = await requestJson(`/v1/observability/summary?${q.toString()}`, init);
   return ObservabilitySummarySchema.parse(raw);
 }
 
@@ -54,7 +54,7 @@ export async function fetchMe<T = { sub: string; roles: string[] }>(
 
 export async function listTraces(): Promise<ExecutionTrace[]> {
   try {
-    const raw = await requestJson("/agents/traces");
+    const raw = await requestJson("/v1/kernel/traces");
     if (Array.isArray(raw)) return raw.map((r) => ExecutionTraceSchema.parse(r));
     return [];
   } catch (e) {

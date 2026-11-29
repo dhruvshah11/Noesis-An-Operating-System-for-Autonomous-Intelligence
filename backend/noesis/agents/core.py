@@ -750,7 +750,7 @@ class PlannerAgent(Agent):
             if any(k in low for k in kwstr.split()):
                 return at
         # Round-robin fallback: research → coding → reflection based on idx*rand
-        base = [AgentType.RESEARCH, AgentType.CODING] + [AgentType.REFLECTION]
+        base = [AgentType.RESEARCH, AgentType.CODING, AgentType.REFLECTION]
         return base[(idx + int(rand * 97)) % len(base)]
 
     def run(self, state: dict[str, Any], ctx: AgentRunContext | None) -> dict[str, Any]:
@@ -1674,23 +1674,27 @@ class ExecutorAgent(Agent):
         if accept_criteria is None:
             if final_answer:
                 len_ok = len(final_answer) >= 120
-                synthesized.append(AcceptCriterion(
-                    id="answer_min_length",
-                    description="Final answer has sufficient detail (>=120 chars)",
-                    severity="high",
-                    met=len_ok,
-                ))
+                synthesized.append(
+                    AcceptCriterion(
+                        id="answer_min_length",
+                        description="Final answer has sufficient detail (>=120 chars)",
+                        severity="high",
+                        met=len_ok,
+                    )
+                )
             report_type = state.get("report_type")
             report = state.get("report")
             if report_type == "CriticReport" and isinstance(report, dict):
                 quality = float(report.get("overall_quality") or 0.0)
                 q_ok = quality >= 0.5
-                synthesized.append(AcceptCriterion(
-                    id="critic_quality_threshold",
-                    description=f"Critic overall_quality >= 0.5 (got {quality:.2f})",
-                    severity="high",
-                    met=q_ok,
-                ))
+                synthesized.append(
+                    AcceptCriterion(
+                        id="critic_quality_threshold",
+                        description=f"Critic overall_quality >= 0.5 (got {quality:.2f})",
+                        severity="high",
+                        met=q_ok,
+                    )
+                )
         if accept_criteria is None:
             accept_criteria = synthesized if synthesized else None
         elif synthesized:

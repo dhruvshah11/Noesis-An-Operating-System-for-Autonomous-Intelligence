@@ -11,9 +11,9 @@ describe("HTTP wrapper (requestJson + HttpError)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("API_BASE defaults to /api/backend/v1 when NEXT_PUBLIC_API_BASE unset", async () => {
+  it("API_BASE defaults to /api/backend when NEXT_PUBLIC_API_BASE unset", async () => {
     const { API_BASE } = await import("@/lib/api/http");
-    expect(API_BASE).toBe("/api/backend/v1");
+    expect(API_BASE).toBe("/api/backend");
   });
 
   it("requestJson prepends API_BASE to relative paths", async () => {
@@ -22,12 +22,12 @@ describe("HTTP wrapper (requestJson + HttpError)", () => {
       text: () => Promise.resolve(JSON.stringify({ ok: true })),
     });
     vi.stubGlobal("fetch", fetch);
-    await requestJson("/traces");
+    await requestJson("/v1/kernel/traces");
     expect(fetch).toHaveBeenCalledTimes(1);
     const lastCall = fetch.mock.lastCall;
     if (!lastCall) throw new Error("no last call");
     const calledUrl: string = lastCall[0] as string;
-    expect(calledUrl).toContain("/api/backend/v1/traces");
+    expect(calledUrl).toBe("/api/backend/v1/kernel/traces");
   });
 
   it("requestJson keeps absolute http/https URLs untouched", async () => {
@@ -142,6 +142,29 @@ describe("HTTP wrapper (requestJson + HttpError)", () => {
       expect((err as HttpError).status).toBe(401);
       expect((err as HttpError).detail).toEqual({ code: "bad_token" });
     }
+  });
+
+  it("requestJson unwraps the backend {ok, data} envelope", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        text: () => Promise.resolve(JSON.stringify({ ok: true, data: [1, 2], request_id: "r" })),
+      }),
+    );
+    expect(await requestJson("/v1/x")).toEqual([1, 2]);
+  });
+
+  it("requestJson surfaces envelope.error as HttpError.detail", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 404,
+        text: () => Promise.resolve(JSON.stringify({ ok: false, error: "not found", data: null })),
+      }),
+    );
+    await expect(requestJson("/v1/x", { silent: true })).rejects.toMatchObject({ status: 404, detail: "not found" });
   });
 
   it("HttpError.message respects custom override", () => {

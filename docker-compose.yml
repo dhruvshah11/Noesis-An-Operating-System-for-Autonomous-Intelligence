@@ -65,7 +65,7 @@ services:
       # Client-side (browser) value: absolute URL is optional since we
       # proxy through /api/backend, but setting explicit is clearer for
       # direct-fetch integrations or external clients.
-      NEXT_PUBLIC_API_BASE: /api/backend/v1
+      NEXT_PUBLIC_API_BASE: /api/backend
     healthcheck:
       test:
         [
