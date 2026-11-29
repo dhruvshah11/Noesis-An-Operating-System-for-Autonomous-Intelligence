@@ -20,6 +20,7 @@ Design Notes
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -149,15 +150,25 @@ def _conversation_to_dto(orm: ORMConversation) -> Conversation:
         messages=[],  # lazy; callers load explicitly via messages repo
         created_at=orm.created_at,
         updated_at=orm.updated_at,
-        metadata={},
+        metadata=_from_json(orm.metadata_json) or {},
     )
+
+
+def _uuid_or_none(raw: str | None) -> UUID | None:
+    if not raw:
+        return None
+    try:
+        return UUID(str(raw))
+    except ValueError:
+        return None
 
 
 def _conversation_from_dto(dto: Conversation) -> ORMConversation:
     return ORMConversation(
         id=dto.id,
-        user_id=UUID(dto.user_id) if dto.user_id else None,
+        user_id=_uuid_or_none(dto.user_id),
         title=dto.title,
+        metadata_json=_to_json(dto.metadata),
         created_at=dto.created_at,
         updated_at=dto.updated_at,
     )
@@ -265,7 +276,7 @@ def _task_execution_to_dto(orm: ORMTaskExecution) -> TaskExecution:
     return TaskExecution(
         id=orm.id,
         conversation_id=str(orm.conversation_id) if orm.conversation_id else None,
-        run_id=None,
+        run_id=str(orm.run_id) if orm.run_id else None,
         plan_step_id=str(orm.plan_step_id) if orm.plan_step_id else None,
         agent_type=orm.agent_type,
         description=orm.description,
@@ -276,7 +287,7 @@ def _task_execution_to_dto(orm: ORMTaskExecution) -> TaskExecution:
         duration_ms=orm.duration_ms,
         error=orm.error,
         result_preview=orm.result_preview,
-        metadata={},
+        metadata=_from_json(orm.metadata_json) or {},
         created_at=orm.created_at,
     )
 
@@ -286,6 +297,7 @@ def _task_execution_from_dto(dto: TaskExecution) -> ORMTaskExecution:
         id=dto.id,
         conversation_id=UUID(dto.conversation_id) if dto.conversation_id else None,
         plan_step_id=UUID(dto.plan_step_id) if dto.plan_step_id else None,
+        run_id=UUID(dto.run_id) if dto.run_id else None,
         agent_type=dto.agent_type,
         description=dto.description,
         status=dto.status,
@@ -295,6 +307,7 @@ def _task_execution_from_dto(dto: TaskExecution) -> ORMTaskExecution:
         duration_ms=dto.duration_ms,
         error=dto.error,
         result_preview=dto.result_preview,
+        metadata_json=_to_json(dto.metadata),
         created_at=dto.created_at,
     )
 
@@ -317,31 +330,57 @@ async def _paginate_query(
     pk_column,
     session,
     mapper,
+    order_column=None,
+    descending: bool = False,
 ) -> tuple[list[Any], int | None, str | None]:
     """Execute a paginated select using keyset (cursor) pagination.
+
+    With ``order_column`` (e.g. ``created_at``) rows come back in time order
+    and the cursor is ``"<iso timestamp>|<uuid>"``; without it the order is by
+    primary key (stable but meaningless for UUID4 keys).
 
     Returns
     -------
     ``(items, total, next_cursor_str)``
     """
-    if params.cursor:
-        try:
-            cursor_uuid = UUID(params.cursor)
-        except ValueError:
-            cursor_uuid = None
-        if cursor_uuid is not None:
-            stmt = stmt.where(pk_column > cursor_uuid)
-    stmt = stmt.order_by(pk_column.asc()).limit(params.limit + 1)
+    from sqlalchemy import and_, or_
+
+    base = stmt
+    if order_column is None:
+        if params.cursor:
+            try:
+                cursor_uuid = UUID(params.cursor)
+            except ValueError:
+                cursor_uuid = None
+            if cursor_uuid is not None:
+                stmt = stmt.where(pk_column > cursor_uuid)
+        stmt = stmt.order_by(pk_column.asc())
+    else:
+        if params.cursor and "|" in params.cursor:
+            ts_raw, _, id_raw = params.cursor.partition("|")
+            try:
+                ts = datetime.fromisoformat(ts_raw)
+                cid = UUID(id_raw)
+            except ValueError:
+                ts = None
+            if ts is not None:
+                if descending:
+                    stmt = stmt.where(or_(order_column < ts, and_(order_column == ts, pk_column < cid)))
+                else:
+                    stmt = stmt.where(or_(order_column > ts, and_(order_column == ts, pk_column > cid)))
+        stmt = stmt.order_by(order_column.desc(), pk_column.desc()) if descending else stmt.order_by(order_column.asc(), pk_column.asc())
+    stmt = stmt.limit(params.limit + 1)
     result = await session.execute(stmt)
     rows: list = list(result.scalars().all())
     next_cursor: str | None = None
     has_more = len(rows) > params.limit
     if has_more:
         rows = rows[: params.limit]
-        next_cursor = str(rows[-1].id)
+        last = rows[-1]
+        next_cursor = str(last.id) if order_column is None else f"{getattr(last, order_column.key).isoformat()}|{last.id}"
     total: int | None = None
     try:
-        count_stmt = select(func.count()).select_from(stmt.subquery().alias())
+        count_stmt = select(func.count()).select_from(base.subquery().alias())
         count_result = await session.execute(count_stmt)
         total = int(count_result.scalar_one() or 0)
     except Exception:  # pragma: no cover - DB engine differences
@@ -425,6 +464,7 @@ class SqlConversationRepository(ConversationRepositoryPort):
                 raise KeyError(f"Conversation {entity.id} not found")
             orm.title = entity.title
             orm.updated_at = entity.updated_at
+            orm.metadata_json = _to_json(entity.metadata)
             await s.flush()
             return _conversation_to_dto(orm)
 
@@ -439,13 +479,29 @@ class SqlConversationRepository(ConversationRepositoryPort):
     async def list(self, params: PageParams) -> Page[Conversation]:  # type: ignore[override]
         async with session_scope() as s:
             stmt = select(ORMConversation)
-            items, total, nc = await _paginate_query(stmt, params=params, pk_column=ORMConversation.id, session=s, mapper=_conversation_to_dto)
+            items, total, nc = await _paginate_query(
+                stmt,
+                params=params,
+                pk_column=ORMConversation.id,
+                session=s,
+                mapper=_conversation_to_dto,
+                order_column=ORMConversation.updated_at,
+                descending=True,
+            )
             return Page(items=items, total=total, next_cursor=nc, has_more=nc is not None)
 
     async def list_for_user(self, user_id: UUID, params: PageParams) -> Page[Conversation]:  # type: ignore[override]
         async with session_scope() as s:
             stmt = select(ORMConversation).where(ORMConversation.user_id == user_id)
-            items, total, nc = await _paginate_query(stmt, params=params, pk_column=ORMConversation.id, session=s, mapper=_conversation_to_dto)
+            items, total, nc = await _paginate_query(
+                stmt,
+                params=params,
+                pk_column=ORMConversation.id,
+                session=s,
+                mapper=_conversation_to_dto,
+                order_column=ORMConversation.updated_at,
+                descending=True,
+            )
             return Page(items=items, total=total, next_cursor=nc, has_more=nc is not None)
 
 
@@ -489,7 +545,9 @@ class SqlMessageRepository(MessageRepositoryPort):
     async def list_for_conversation(self, conversation_id: UUID, params: PageParams) -> Page[Message]:  # type: ignore[override]
         async with session_scope() as s:
             stmt = select(ORMMessage).where(ORMMessage.conversation_id == conversation_id)
-            items, total, nc = await _paginate_query(stmt, params=params, pk_column=ORMMessage.id, session=s, mapper=_message_to_dto)
+            items, total, nc = await _paginate_query(
+                stmt, params=params, pk_column=ORMMessage.id, session=s, mapper=_message_to_dto, order_column=ORMMessage.created_at
+            )
             return Page(items=items, total=total, next_cursor=nc, has_more=nc is not None)
 
 
@@ -527,7 +585,9 @@ class SqlMemoryRepository(MemoryRepositoryPort):
     async def list(self, params: PageParams) -> Page[Memory]:  # type: ignore[override]
         async with session_scope() as s:
             stmt = select(ORMMemory)
-            items, total, nc = await _paginate_query(stmt, params=params, pk_column=ORMMemory.id, session=s, mapper=_memory_to_dto)
+            items, total, nc = await _paginate_query(
+                stmt, params=params, pk_column=ORMMemory.id, session=s, mapper=_memory_to_dto, order_column=ORMMemory.created_at, descending=True
+            )
             return Page(items=items, total=total, next_cursor=nc, has_more=nc is not None)
 
     async def list_for_scope(
@@ -544,7 +604,9 @@ class SqlMemoryRepository(MemoryRepositoryPort):
                     stmt = stmt.where(ORMMemory.user_id == UUID(scope_id))
             elif scope == "system":
                 stmt = stmt.where(ORMMemory.user_id.is_(None))
-            items, total, nc = await _paginate_query(stmt, params=params, pk_column=ORMMemory.id, session=s, mapper=_memory_to_dto)
+            items, total, nc = await _paginate_query(
+                stmt, params=params, pk_column=ORMMemory.id, session=s, mapper=_memory_to_dto, order_column=ORMMemory.created_at, descending=True
+            )
             return Page(items=items, total=total, next_cursor=nc, has_more=nc is not None)
 
     async def search_by_similarity(
@@ -602,7 +664,15 @@ class SqlDocumentRepository(DocumentRepositoryPort):
     async def list(self, params: PageParams) -> Page[Document]:  # type: ignore[override]
         async with session_scope() as s:
             stmt = select(ORMDocument)
-            items, total, nc = await _paginate_query(stmt, params=params, pk_column=ORMDocument.id, session=s, mapper=_document_to_dto)
+            items, total, nc = await _paginate_query(
+                stmt,
+                params=params,
+                pk_column=ORMDocument.id,
+                session=s,
+                mapper=_document_to_dto,
+                order_column=ORMDocument.created_at,
+                descending=True,
+            )
             return Page(items=items, total=total, next_cursor=nc, has_more=nc is not None)
 
     async def search_by_similarity(
@@ -658,9 +728,10 @@ class SqlTaskExecutionRepository(TaskExecutionRepositoryPort):
 
     async def list_for_run(self, run_id: UUID, params: PageParams) -> Page[TaskExecution]:  # type: ignore[override]
         async with session_scope() as s:
-            # ORM lacks run_id column; we match on conversation_id for now.
-            stmt = select(ORMTaskExecution).where(ORMTaskExecution.conversation_id == run_id)
-            items, total, nc = await _paginate_query(stmt, params=params, pk_column=ORMTaskExecution.id, session=s, mapper=_task_execution_to_dto)
+            stmt = select(ORMTaskExecution).where(ORMTaskExecution.run_id == run_id)
+            items, total, nc = await _paginate_query(
+                stmt, params=params, pk_column=ORMTaskExecution.id, session=s, mapper=_task_execution_to_dto, order_column=ORMTaskExecution.created_at
+            )
             return Page(items=items, total=total, next_cursor=nc, has_more=nc is not None)
 
 

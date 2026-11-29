@@ -467,7 +467,9 @@ def test_jwt_tampered_sig_fails():
     svc = JWTService(secret="x" * 32)
     tok = svc.sign(subject="u-2")
     head, payload, sig = tok.split(".")
-    bad = f"{head}.{payload}.{sig[:-1]}{'A' if sig[-1] != 'A' else 'B'}"
+    # Flip the FIRST char: the last base64url char of a 32-byte HMAC carries
+    # padding bits, so changing it can decode to the same signature bytes.
+    bad = f"{head}.{payload}.{'A' if sig[0] != 'A' else 'B'}{sig[1:]}"
     with pytest.raises(JWTDecodeError, match="signature mismatch"):
         svc.decode(bad)
 

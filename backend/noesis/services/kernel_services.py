@@ -1,74 +1,63 @@
-"""Concrete service layer (M5): PlannerSvc + AgentSvc (AgentRuntime).
+"""Planner + agent runtime.
 
-Orchestration contract (10-yr):
-  * ``PlannerSvc.plan(goal)`` always returns a deterministic
-    :class:`ExecutionPlan` — no LLM keys required for tests / local dev.
-  * ``AgentSvc.run_plan(plan)`` executes every step in topological order,
-    minting per-step capability tokens, persisting :class:`TaskExecution`
-    audit rows, and writing ``Conversation.messages`` if a conversation_id
-    is attached.
-  * The loop is *sync-first-on-thread* so it runs without an event loop
-    in tests; FastAPI routes wrap via ``asyncio.to_thread``.
+``PlannerSvc`` turns a goal into an :class:`ExecutionPlan`; ``AgentSvc``
+executes it.  Execution contract:
+
+* Steps run in dependency (topological) order.
+* Every step is spawned in the kernel with a capability table derived from
+  the agent's ``required_capabilities`` plus the step's tool hints.  Model
+  calls (``MODEL_CHAT``) and tool calls (``TOOL_INVOKE``) are syscalls checked
+  against that table and recorded as trace spans.
+* Agent code is synchronous and runs in a worker thread; persistence and
+  syscalls happen on the API event loop.
+* Each run (or conversation) gets its own workspace directory; file and test
+  tools are confined to it.
+* After the last step the runtime synthesizes a final answer, scores it with
+  the critic and asks the executor for a sign-off / replan / reject verdict.
+
+Without a configured model (``LLM_MODE=off`` or no kernel) the same pipeline
+runs with the agents' deterministic heuristics, which keeps tests and the C3
+determinism manifest reproducible.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from noesis.agents.core import (
     Agent,
+    AgentRoster,
     AgentRunContext,
-    CodingAgent,
+    CriticAgent,
+    ExecutorAgent,
     PlannerAgent,
     PlannerReport,
-    ReflectionAgent,
-    ResearchAgent,
 )
+from noesis.agents.llm import KernelLLM, KernelToolGateway, LLMUnavailable, clip
+from noesis.agents.prompts import SYNTHESIS_SYSTEM
 from noesis.kernel.capabilities import (
     Capability,
     CapabilityOp,
     CapabilityToken,
 )
-
-
-def mint_token(
-    *,
-    subject: str = "",
-    capabilities: tuple[Capability, ...] = (),
-    ttl_s: int = 300,
-    owner_agent_id: str = "",
-    workspace_id: str | None = None,
-) -> CapabilityToken:
-    """Standalone token mint — matches the kernel.mint_subtoken API shape.
-
-    In production the Kernel is the *only* entity permitted to mint tokens;
-    for tests + kernel-less service runs we mint directly here and the
-    caller (AgentSvc) retains the authoritative capability tuple to pass
-    through ``ToolRegistry.invoke(capabilities=...)`` checks.
-    """
-    # capabilities + ttl_s are validated by the caller; keep this function
-    # lightweight (no logging, no side effects, deterministic id on caller
-    # override via CapabilityToken(id=..) if needed — default random UUID).
-    return CapabilityToken(owner_agent_id=owner_agent_id or subject, workspace_id=workspace_id)
-
-
-ALL_CAPABILITIES: tuple[Capability, ...] = tuple(Capability(op=op) for op in CapabilityOp)
-import contextlib
-
+from noesis.logging import get_logger
 from noesis.tools import (
     FilesTool,
     PythonSandboxTool,
     ShellTool,
+    TestRunnerTool,
     ToolRegistry,
     WebFetchTool,
 )
 from noesis.types import (
+    AcceptCriterion,
     AgentType,
     ExecutionPlan,
     Message,
@@ -79,31 +68,68 @@ from noesis.types import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from noesis.agents.llm import AgentLLM
     from noesis.core.ports import (
         ConversationRepositoryPort,
         IdGenPort,
         MessageRepositoryPort,
         TaskExecutionRepositoryPort,
     )
+    from noesis.kernel.kernel import AgentHandle, Kernel
+
+    EventSink = Callable[[dict[str, Any]], Awaitable[None]]
+
+log = get_logger(__name__)
+
+
+def mint_token(
+    *,
+    subject: str = "",
+    capabilities: tuple[Capability, ...] = (),
+    ttl_s: int = 300,
+    owner_agent_id: str = "",
+    workspace_id: str | None = None,
+) -> CapabilityToken:
+    """Standalone token mint for kernel-less runs (tests, direct agent invoke)."""
+    _ = (capabilities, ttl_s)
+    return CapabilityToken(owner_agent_id=owner_agent_id or subject, workspace_id=workspace_id)
+
+
+ALL_CAPABILITIES: tuple[Capability, ...] = tuple(Capability(op=op) for op in CapabilityOp)
+MODEL_CAP = Capability(CapabilityOp.MODEL_INFERENCE, "*")
 
 # ---------------------------------------------------------------------------
-# Default tool registry — all dry-run safe for tests + local dev
+# Tool registries
 # ---------------------------------------------------------------------------
 
 
-def _default_tool_registry(workspace: Path | None = None) -> ToolRegistry:
-    root = workspace if workspace is not None else Path.cwd() / "var" / "workspace"
-    root.mkdir(parents=True, exist_ok=True)
+def _settings_workspace_root() -> Path:
+    from noesis.config import get_settings
+
+    return Path(get_settings().workspace_root)
+
+
+def build_tool_registry(workspace: Path) -> ToolRegistry:
+    """Tools for one workspace.  Shell stays dry-run (no allowed commands)."""
+    workspace.mkdir(parents=True, exist_ok=True)
     reg = ToolRegistry()
-    reg.register(ShellTool(allowed_commands=()))  # dry-run only unless opted in
+    reg.register(ShellTool(allowed_commands=()))
     reg.register(PythonSandboxTool())
-    reg.register(FilesTool(root, operations=("read", "write", "list", "mkdir", "delete")))
+    reg.register(FilesTool(workspace, operations=("read", "write", "list", "mkdir", "delete")))
     reg.register(WebFetchTool())
+    reg.register(TestRunnerTool(workspace))
     return reg
 
 
+def _default_tool_registry(workspace: Path | None = None) -> ToolRegistry:
+    root = workspace if workspace is not None else _settings_workspace_root() / "_shared"
+    return build_tool_registry(root)
+
+
 # ---------------------------------------------------------------------------
-# Step results domain
+# Result types
 # ---------------------------------------------------------------------------
 
 
@@ -120,28 +146,87 @@ class StepRunResult:
     report: dict[str, Any] | None = None
     report_type: str | None = None
     error: str | None = None
+    index: int = 0
+    description: str = ""
+    mode: str = "heuristic"
+    llm_calls: int = 0
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["step_id"] = str(self.step_id)
+        d["status"] = TaskStatus(self.status).name
+        d["status_code"] = int(self.status)
+        return d
+
+
+@dataclass(slots=True)
+class RunOutcome:
+    run_id: UUID
+    plan: ExecutionPlan
+    steps: list[StepRunResult]
+    final_answer: str = ""
+    verdict: dict[str, Any] = field(default_factory=dict)
+    critic: dict[str, Any] = field(default_factory=dict)
+    status: str = "succeeded"  # succeeded | needs_review | failed
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: float = 0.0
+    duration_ms: float = 0.0
+    workspace: str = ""
+    files: list[str] = field(default_factory=list)
+    llm_model: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": str(self.run_id),
+            "status": self.status,
+            "goal": self.plan.goal,
+            "plan": self.plan.model_dump(mode="json"),
+            "steps": [s.to_dict() for s in self.steps],
+            "final_answer": self.final_answer,
+            "verdict": self.verdict,
+            "critic": self.critic,
+            "tokens_in": self.tokens_in,
+            "tokens_out": self.tokens_out,
+            "cost_usd": round(self.cost_usd, 6),
+            "duration_ms": round(self.duration_ms, 2),
+            "workspace": self.workspace,
+            "files": self.files,
+            "llm_model": self.llm_model,
+        }
 
 
 # ---------------------------------------------------------------------------
-# Agent registry: AgentType → factory(Agent) so we can add agents without
-# touching the runtime.
+# Agent registry: every rostered AgentType runs.
 # ---------------------------------------------------------------------------
 
-
-_AGENT_REGISTRY: dict[str, type[Agent]] = {
-    AgentType.PLANNER.value: PlannerAgent,
-    AgentType.RESEARCH.value: ResearchAgent,
-    AgentType.CODING.value: CodingAgent,
-    AgentType.REFLECTION.value: ReflectionAgent,
-}
+_AGENT_REGISTRY: dict[str, type[Agent]] = {at.value: cls for at, cls in AgentRoster.registry().items()}
 
 
 def _agent_for(step: PlanStep) -> Agent | None:
     cls = _AGENT_REGISTRY.get(step.assigned_agent.value)
-    if cls is not None:
-        return cls()  # type: ignore[call-arg]
-    # For unimplemented agent types, return None — runtime will mark AWAITING_INPUT
-    return None
+    return cls() if cls is not None else None
+
+
+def _report_text(report: dict[str, Any] | None) -> str:
+    if not isinstance(report, dict):
+        return ""
+    for key in ("final_answer", "summary", "overall"):
+        val = report.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def _preview(step: PlanStep, report_type: str | None, report: dict[str, Any] | None) -> str:
+    if report_type == "PlannerReport" and isinstance(report, dict):
+        return f"plan: {len((report.get('plan') or {}).get('steps') or [])} steps for {(report.get('plan') or {}).get('goal', '')[:120]}"
+    text = _report_text(report)
+    label = (report_type or step.assigned_agent.value).removesuffix("Report").removesuffix("Patch").lower()
+    if text:
+        return f"{label}: {clip(text.replace(chr(10), ' '), 400)}"
+    return f"{step.assigned_agent.value} step #{step.index + 1} complete"
 
 
 # ---------------------------------------------------------------------------
@@ -150,18 +235,17 @@ def _agent_for(step: PlanStep) -> Agent | None:
 
 
 class PlannerSvc:
-    """Goal → deterministic ExecutionPlan via :class:`PlannerAgent`.
+    """Goal → :class:`ExecutionPlan` via :class:`PlannerAgent`.
 
-    Seeds are accepted so snapshot tests + observability dashboards can
-    reproduce plans byte-for-byte.
+    With a kernel that has a chat port the planner asks the model for the
+    decomposition; otherwise it uses the seeded deterministic planner.
     """
 
-    def __init__(self, *, tools: ToolRegistry | None = None, seed: int = 1337) -> None:
+    def __init__(self, *, tools: ToolRegistry | None = None, seed: int = 1337, kernel: Kernel | None = None) -> None:
         self._planner = PlannerAgent()
         self._tools = tools or _default_tool_registry()
         self._default_seed = seed
-
-    # -- public API --------------------------------------------------------
+        self._kernel = kernel
 
     def plan(
         self,
@@ -169,44 +253,59 @@ class PlannerSvc:
         *,
         seed: int | None = None,
         conversation_id: UUID | None = None,
+        llm: AgentLLM | None = None,
+        context: str | None = None,
     ) -> PlannerReport:
-        token = mint_token(
-            subject=f"planner:{conversation_id or uuid4().hex[:8]}",
-            capabilities=self._planner.required_capabilities,
-            ttl_s=300,
-        )
+        token = mint_token(subject=f"planner:{conversation_id or uuid4().hex[:8]}", capabilities=self._planner.required_capabilities)
         ctx = AgentRunContext(
             token=token,
             capabilities=tuple(self._planner.required_capabilities),
             tools=self._tools,
             workspace_id=str(conversation_id) if conversation_id else None,
+            llm=llm,
         )
         state: dict[str, Any] = {
             "goal": goal,
             "seed": seed if seed is not None else self._default_seed,
             "conversation_id": str(conversation_id) if conversation_id else None,
         }
+        if context:
+            state["context"] = context
         out = self._planner.run(state, ctx)
         report_dict: dict[str, Any] | None = out.get("report") if isinstance(out, dict) else None
         if report_dict is None or out.get("report_type") != "PlannerReport":
             raise RuntimeError(f"PlannerAgent did not produce a PlannerReport: got {out.get('report_type')!r}")
         return PlannerReport.model_validate(report_dict)
 
+    async def plan_async(
+        self,
+        goal: str,
+        *,
+        seed: int | None = None,
+        conversation_id: UUID | None = None,
+        context: str | None = None,
+        use_llm: bool = True,
+    ) -> PlannerReport:
+        kernel = self._kernel
+        if not use_llm or kernel is None or not kernel.has_chat_port:
+            return await asyncio.to_thread(self.plan, goal, seed=seed, conversation_id=conversation_id, context=context)
+        loop = asyncio.get_running_loop()
+        caps = [*self._planner.required_capabilities, MODEL_CAP]
+        handle = kernel.spawn_agent(agent_id=f"planner-{uuid4().hex[:8]}", agent_type=AgentType.PLANNER.value, capabilities=caps)
+        try:
+            llm = KernelLLM(kernel=kernel, handle=handle, loop=loop, model=kernel.chat_model or "")
+            return await asyncio.to_thread(self.plan, goal, seed=seed, conversation_id=conversation_id, llm=llm, context=context)
+        finally:
+            kernel.release_agent(handle)
+
 
 # ---------------------------------------------------------------------------
-# AgentSvc = AgentRuntime — topological step execution + audit persistence
+# AgentSvc — the agent runtime
 # ---------------------------------------------------------------------------
 
 
 class AgentSvc:
-    """Execute an :class:`ExecutionPlan` topologically; persist audit rows.
-
-    Every step gets:
-      * a fresh per-step capability token (narrowed from the step's
-        declared agent_type requirements)
-      * a :class:`TaskExecution` audit row (RUNNING → SUCCESS/FAILED)
-      * optional Conversation.Message append (if conversation_id present)
-    """
+    """Execute an :class:`ExecutionPlan`; persist audit rows; produce a verdict."""
 
     def __init__(
         self,
@@ -216,17 +315,34 @@ class AgentSvc:
         conversation_repo: ConversationRepositoryPort | None = None,
         message_repo: MessageRepositoryPort | None = None,
         id_gen: IdGenPort | None = None,
+        kernel: Kernel | None = None,
+        workspace_root: Path | str | None = None,
+        llm_factory: Callable[[AgentType], AgentLLM | None] | None = None,
     ) -> None:
-        self._tools = tools or _default_tool_registry()
+        self._tools = tools
         self._te_repo = task_exec_repo
         self._conv_repo = conversation_repo
         self._msg_repo = message_repo
         self._id_gen = id_gen
+        self._kernel = kernel
+        self._workspace_root = Path(workspace_root) if workspace_root is not None else None
+        self._llm_factory = llm_factory
 
     # -- helpers -----------------------------------------------------------
 
-    def _new_run_id(self) -> UUID:
+    def _new_id(self) -> UUID:
         return self._id_gen.new() if self._id_gen is not None else uuid4()
+
+    def workspace_for(self, key: str) -> Path:
+        root = self._workspace_root or _settings_workspace_root()
+        safe = "".join(ch for ch in key if ch.isalnum() or ch in "-_") or "default"
+        return (root / safe).resolve()
+
+    @property
+    def llm_enabled(self) -> bool:
+        if self._llm_factory is not None:
+            return True
+        return bool(self._kernel is not None and self._kernel.has_chat_port)
 
     @staticmethod
     def _topological_order(plan: ExecutionPlan) -> list[PlanStep]:
@@ -236,10 +352,7 @@ class AgentSvc:
             for dep in s.dependencies:
                 if dep in indeg:  # ignore stale deps
                     indeg[s.id] += 1
-        ready: list[PlanStep] = sorted(
-            (s for s in plan.steps if indeg[s.id] == 0),
-            key=lambda x: x.index,
-        )
+        ready: list[PlanStep] = sorted((s for s in plan.steps if indeg[s.id] == 0), key=lambda x: x.index)
         order: list[PlanStep] = []
         while ready:
             step = ready.pop(0)
@@ -260,50 +373,37 @@ class AgentSvc:
         agent = _agent_for(step)
         if agent is not None:
             required.extend(agent.required_capabilities)
-        for tool in step.tool_hints or []:
+        hints = list(step.tool_hints or [])
+        if step.assigned_agent == AgentType.CODING:
+            hints += ["files", "test_runner"]
+        for tool in dict.fromkeys(hints):
             required.append(Capability(CapabilityOp.TOOL_INVOKE, tool))
         if not required:
-            # Minimum: every step can read its own step context (noop token)
             required.append(Capability(CapabilityOp.TOOL_INVOKE, "__noop__"))
         return tuple(required)
 
-    # -- execution primitives (sync) --------------------------------------
+    def _cost(self, tokens_in: int, tokens_out: int, model: str | None) -> float:
+        if not model or self._kernel is None:
+            return 0.0
+        for profile in getattr(self._kernel._router, "_profiles", []):
+            if profile.model_id == model:
+                return tokens_in / 1000 * profile.input_cost_per_1k + tokens_out / 1000 * profile.output_cost_per_1k
+        return 0.0
 
-    def run_step(
-        self,
-        plan: ExecutionPlan,
-        step: PlanStep,
-        *,
-        run_id: UUID,
-        conversation_id: UUID | None,
-        prior_results: dict[UUID, StepRunResult],
-    ) -> StepRunResult:
-        started = time.perf_counter()
-        agent = _agent_for(step)
-        caps = self._required_caps(step)
-        token = mint_token(
-            subject=f"step:{step.id.hex[:8]}",
-            capabilities=caps,
-            ttl_s=900,
-        )
-        ctx = AgentRunContext(
-            token=token,
-            capabilities=caps,
-            tools=self._tools,
-            request_id=run_id.hex,
-            workspace_id=str(conversation_id) if conversation_id else None,
-        )
-        # Derive worker-state from step + prior results
+    def _state_for(
+        self, plan: ExecutionPlan, step: PlanStep, run_id: UUID, conversation_id: UUID | None, prior: dict[UUID, StepRunResult], *, has_llm: bool
+    ) -> dict[str, Any]:
         prior_reports = [
             {
-                "step_id": str(pri.step_id),
-                "agent_type": pri.agent_type,
-                "status": pri.status.value,
-                "report": pri.report,
+                "step_id": str(r.step_id),
+                "agent_type": r.agent_type,
+                "status": r.status.value,
+                "status_name": TaskStatus(r.status).name,
+                "report": r.report,
+                "preview": r.result_preview,
             }
-            for pri in prior_results.values()
+            for r in prior.values()
         ]
-        # Build an agent-appropriate state dict
         state: dict[str, Any] = {
             "goal": plan.goal,
             "plan_id": str(plan.id),
@@ -317,144 +417,370 @@ class AgentSvc:
             "tool_hints": list(step.tool_hints or []),
             "prior_steps": prior_reports,
         }
-        # Shaped per-agent
-        if step.assigned_agent == AgentType.CODING:
-            state.setdefault("target_file", "CHANGELOG.md")
-            state.setdefault(
-                "instructions",
-                f"replace 'TODO: M5' with 'Noesis M5 Agent Runtime — step #{step.index + 1}'",
-            )
-        if step.assigned_agent == AgentType.RESEARCH:
-            state.setdefault("query", step.rag_query or plan.goal)
+        combined = "\n\n".join(f"[{r.agent_type}] {_report_text(r.report) or r.result_preview}" for r in prior.values() if r.result_preview)
+        at = step.assigned_agent
+        if at == AgentType.RESEARCH:
+            state["query"] = step.description if has_llm else (step.rag_query or plan.goal)
             state.setdefault("seed_urls", [])
-        if step.assigned_agent == AgentType.REFLECTION:
-            state.setdefault("answer", "\n\n".join(r.result_preview for r in prior_results.values() if r.result_preview))
-            state.setdefault("citations", bool([r for r in prior_results.values() if r.report_type == "ResearchReport"]))
-            tot_in = sum(r.tokens_in for r in prior_results.values())
-            tot_out = sum(r.tokens_out for r in prior_results.values())
-            tot_cost = sum(r.cost_usd for r in prior_results.values())
-            state.setdefault("tool_calls", [])
-            state.setdefault("tokens_prompt", tot_in)
-            state.setdefault("tokens_completion", tot_out)
-            state.setdefault("cost_usd", tot_cost)
+        elif at in (AgentType.RAG, AgentType.MEMORY):
+            state["query"] = step.rag_query or step.description
+        elif at == AgentType.REFLECTION:
+            state["answer"] = combined
+            state["citations"] = any(r.report_type == "ResearchReport" and (r.report or {}).get("sources") for r in prior.values())
+            state["tool_calls"] = [
+                {"result": {"exit_code": c.get("exit_code", 0 if c.get("ok") else 1)}}
+                for r in prior.values()
+                for c in r.tool_calls
+                if c.get("tool") != "test_runner"
+            ]
+            state["tokens_prompt"] = sum(r.tokens_in for r in prior.values())
+            state["tokens_completion"] = sum(r.tokens_out for r in prior.values())
+            state["cost_usd"] = sum(r.cost_usd for r in prior.values())
+        elif at == AgentType.JUDGE:
+            state["prompt"] = plan.goal
+            state["candidates"] = [
+                {"id": str(r.step_id)[:8], "text": _report_text(r.report) or r.result_preview} for r in prior.values() if r.result_preview
+            ]
+        elif at == AgentType.CRITIC:
+            state["draft"] = combined
+        elif at == AgentType.PLANNER:
+            state["goal"] = step.description if len(step.description) >= 5 else plan.goal
+        return state
+
+    # -- execution primitives (sync, run in a worker thread) --------------
+
+    def run_step(
+        self,
+        plan: ExecutionPlan,
+        step: PlanStep,
+        *,
+        run_id: UUID,
+        conversation_id: UUID | None,
+        prior_results: dict[UUID, StepRunResult],
+        llm: AgentLLM | None = None,
+        tools: Any = None,
+        token: CapabilityToken | None = None,
+    ) -> StepRunResult:
+        started = time.perf_counter()
+        agent = _agent_for(step)
+        caps = self._required_caps(step)
+        tool_access = tools if tools is not None else (self._tools or _default_tool_registry())
+        ctx = AgentRunContext(
+            token=token or mint_token(subject=f"step:{step.id.hex[:8]}", capabilities=caps),
+            capabilities=caps,
+            tools=tool_access,
+            request_id=run_id.hex,
+            workspace_id=str(conversation_id) if conversation_id else None,
+            llm=llm,
+        )
+        state = self._state_for(plan, step, run_id, conversation_id, prior_results, has_llm=llm is not None)
         status = TaskStatus.RUNNING
         report: dict[str, Any] | None = None
         report_type: str | None = None
-        preview = ""
         error: str | None = None
-        tokens_in = 0
-        tokens_out = 0
-        cost_usd = 0.0
         try:
             if agent is None:
                 status = TaskStatus.AWAITING_INPUT
-                preview = f"AgentType.{step.assigned_agent.value.upper()} not yet wired; step '{step.description}' queued for future milestone."
+                preview = f"AgentType.{step.assigned_agent.value.upper()} has no implementation; step '{step.description}' skipped."
+            elif step.assigned_agent == AgentType.CODING and llm is None:
+                status = TaskStatus.AWAITING_INPUT
+                preview = "coding: code generation needs a language model (set LLM_MODE and run Ollama or configure a provider)."
             else:
                 out = agent.run(state, ctx)
                 status_value = out.get("status") if isinstance(out, dict) else None
                 status = TaskStatus(status_value) if isinstance(status_value, int) else TaskStatus.SUCCESS
                 report = out.get("report") if isinstance(out, dict) else None
                 report_type = out.get("report_type") if isinstance(out, dict) else None
-                # Extract preview
-                if isinstance(report, dict):
-                    if report_type == "PlannerReport":
-                        preview = f"plan: {report.get('plan', {}).get('goal', '')[:120]}"
-                    elif report_type == "ResearchReport":
-                        preview = f"research: {report.get('summary', '')[:160]}"
-                    elif report_type == "CodingPatchReport":
-                        preview = f"coding: {report.get('summary', '')[:160]}"
-                    elif report_type == "ReflectionReport":
-                        preview = f"reflection: {report.get('overall', '')[:160]}"
-                    else:
-                        preview = str(report)[:160]
-                else:
-                    preview = f"{step.assigned_agent.value} step #{step.index + 1} complete"
+                preview = _preview(step, report_type, report)
+                if isinstance(out, dict) and out.get("llm_fallback_reason"):
+                    error = f"model fallback: {out['llm_fallback_reason']}"
         except Exception as exc:
             status = TaskStatus.FAILED
             error = f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=2)}"
-            preview = error[:200]
-        duration_ms = (time.perf_counter() - started) * 1000.0
+            preview = error[:300]
+        usage = getattr(llm, "usage", None)
+        tokens_in = int(getattr(usage, "tokens_in", 0) or 0)
+        tokens_out = int(getattr(usage, "tokens_out", 0) or 0)
         return StepRunResult(
             step_id=step.id,
             agent_type=step.assigned_agent.value,
             status=status,
-            duration_ms=duration_ms,
+            duration_ms=(time.perf_counter() - started) * 1000.0,
             result_preview=preview,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
-            cost_usd=cost_usd,
+            cost_usd=self._cost(tokens_in, tokens_out, getattr(llm, "model", None)),
             report=report,
             report_type=report_type,
             error=error,
+            index=step.index,
+            description=step.description,
+            mode=str((report or {}).get("mode") or ("llm" if usage is not None and usage.calls else "heuristic")),
+            llm_calls=int(getattr(usage, "calls", 0) or 0),
+            tool_calls=list(getattr(tool_access, "calls", []) or []),
         )
 
-    def run_plan(
+    # -- async orchestration ----------------------------------------------
+
+    def _spawn(self, agent_type: str, label: str, run_id: UUID, caps: tuple[Capability, ...], conversation_id: UUID | None) -> AgentHandle | None:
+        if self._kernel is None:
+            return None
+        return self._kernel.spawn_agent(
+            agent_id=f"{agent_type}-{label}",
+            agent_type=agent_type,
+            run_id=run_id,
+            capabilities=[*caps, MODEL_CAP],
+            workspace_id=str(conversation_id) if conversation_id else None,
+        )
+
+    def _llm_for(self, agent_type: AgentType, handle: AgentHandle | None, loop: asyncio.AbstractEventLoop) -> AgentLLM | None:
+        if self._llm_factory is not None:
+            return self._llm_factory(agent_type)
+        if self._kernel is not None and handle is not None and self._kernel.has_chat_port:
+            return KernelLLM(kernel=self._kernel, handle=handle, loop=loop, model=self._kernel.chat_model or "")
+        return None
+
+    async def _emit(self, sink: EventSink | None, event: dict[str, Any]) -> None:
+        if sink is None:
+            return
+        try:
+            await sink(event)
+        except Exception as exc:  # a broken listener must never break a run
+            log.warning("runtime.event_sink_failed", error=str(exc)[:200])
+
+    async def _persist_step(
+        self, plan: ExecutionPlan, step: PlanStep, result: StepRunResult, run_id: UUID, conversation_id: UUID | None, user_id: str | None
+    ) -> None:
+        te = TaskExecution(
+            id=self._new_id(),
+            conversation_id=str(conversation_id) if conversation_id else None,
+            run_id=str(run_id),
+            plan_step_id=str(step.id),
+            agent_type=step.assigned_agent.value,
+            description=step.description,
+            status=result.status.value,
+            input_tokens=result.tokens_in,
+            output_tokens=result.tokens_out,
+            cost_usd=result.cost_usd,
+            duration_ms=result.duration_ms,
+            error=result.error,
+            result_preview=result.result_preview,
+            metadata={
+                "step_index": step.index,
+                "dependencies": [str(d) for d in step.dependencies],
+                "report_type": result.report_type,
+                "report": result.report,
+                "mode": result.mode,
+                "llm_calls": result.llm_calls,
+                "tool_calls": result.tool_calls[:50],
+                "user_id": user_id,
+                "goal": plan.goal,
+            },
+        )
+        try:
+            await self._te_repo.create(te)
+        except Exception as exc:
+            log.warning("runtime.persist_step_failed", run_id=str(run_id), error=str(exc)[:200])
+        if conversation_id is not None and self._msg_repo is not None and result.report_type:
+            msg = Message(
+                id=self._new_id(),
+                conversation_id=conversation_id,
+                role=MessageRole.TOOL.value,
+                name=step.assigned_agent.value,
+                content=f"[{result.report_type}] {result.result_preview}",
+                tool_calls=[],
+                prompt_tokens=result.tokens_in,
+                completion_tokens=result.tokens_out,
+                latency_ms=round(result.duration_ms, 2),
+            )
+            with contextlib.suppress(Exception):
+                await self._msg_repo.create(msg)
+
+    def _synthesize_heuristic(self, plan: ExecutionPlan, results: list[StepRunResult], files: list[str]) -> str:
+        lines = [f"## Result: {plan.goal}", ""]
+        for r in results:
+            mark = {TaskStatus.SUCCESS: "done", TaskStatus.FAILED: "failed", TaskStatus.AWAITING_INPUT: "needs input"}.get(
+                r.status, r.status.name.lower()
+            )
+            lines.append(f"- **{r.agent_type}** ({mark}): {r.result_preview}")
+        if files:
+            lines += ["", "Files in workspace: " + ", ".join(files)]
+        return "\n".join(lines)
+
+    def _synthesize_llm(self, plan: ExecutionPlan, results: list[StepRunResult], files: list[str], llm: AgentLLM) -> str:
+        blocks = []
+        for r in results:
+            text = _report_text(r.report) or r.result_preview
+            blocks.append(f"### {r.agent_type} — {TaskStatus(r.status).name}\n{clip(text, 2500)}")
+        prompt = f"Goal: {plan.goal}\n\nStep results:\n" + "\n\n".join(blocks)
+        if files:
+            prompt += "\n\nFiles in the workspace: " + ", ".join(files)
+        call = llm.complete(clip(prompt, 12000), system=SYNTHESIS_SYSTEM, max_tokens=1500)
+        if not call.content.strip():
+            raise LLMUnavailable("empty synthesis")
+        return call.content.strip()
+
+    @staticmethod
+    def _acceptance(answer: str, results: list[StepRunResult], critic: dict[str, Any]) -> list[AcceptCriterion]:
+        """Run-level acceptance criteria the executor signs off against."""
+        failed = [r for r in results if r.status == TaskStatus.FAILED]
+        waiting = [r for r in results if r.status == TaskStatus.AWAITING_INPUT]
+        quality = float(critic.get("overall_quality") or 0.0)
+        criteria = [
+            AcceptCriterion(id="no_failed_steps", description=f"{len(failed)} step(s) failed", severity="high", met=not failed),
+            AcceptCriterion(
+                id="no_steps_awaiting_input",
+                description=f"{len(waiting)} step(s) could not run and need input",
+                severity="high",
+                met=not waiting,
+            ),
+            AcceptCriterion(id="critic_quality", description=f"critic overall_quality={quality:.2f} >= 0.5", severity="high", met=quality >= 0.5),
+            AcceptCriterion(
+                id="answer_present", description="final answer is non-trivial (>= 40 chars)", severity="medium", met=len(answer.strip()) >= 40
+            ),
+        ]
+        reflections = [r.report for r in results if r.report_type == "ReflectionReport" and isinstance(r.report, dict)]
+        if reflections:
+            conf = float(reflections[-1].get("confidence") or 0.0)
+            criteria.append(
+                AcceptCriterion(
+                    id="reflection_confidence", description=f"reflection confidence={conf:.2f} >= 0.6", severity="medium", met=conf >= 0.6
+                )
+            )
+        return criteria
+
+    def _finish(
+        self, plan: ExecutionPlan, results: list[StepRunResult], files: list[str], llm: AgentLLM | None
+    ) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        """Synthesis → critic → executor verdict (runs in a worker thread)."""
+        answer = ""
+        if llm is not None:
+            try:
+                answer = self._synthesize_llm(plan, results, files, llm)
+            except LLMUnavailable as exc:
+                log.warning("runtime.synthesis_fallback", error=str(exc)[:200])
+        if not answer:
+            answer = self._synthesize_heuristic(plan, results, files)
+        token = mint_token(subject="finisher")
+        ctx = AgentRunContext(token=token, capabilities=ALL_CAPABILITIES, tools=self._tools or ToolRegistry(), llm=llm)
+        critic_out = CriticAgent().run({"draft": answer, "goal": plan.goal}, ctx)
+        status_by_id = {r.step_id: r.status for r in results}
+        judged = plan.model_copy(deep=True)
+        for st in judged.steps:
+            st.status = status_by_id.get(st.id, TaskStatus.SKIPPED)
+        exec_out = ExecutorAgent().run(
+            {
+                "final_answer": answer,
+                "plan": judged,
+                "accept_criteria": self._acceptance(answer, results, critic_out.get("report") or {}),
+            },
+            ctx,
+        )
+        return answer, critic_out.get("report") or {}, exec_out.get("report") or {}
+
+    async def execute(
         self,
         plan: ExecutionPlan,
         *,
         conversation_id: UUID | None = None,
         user_id: str | None = None,
-    ) -> tuple[UUID, list[StepRunResult]]:
-        """Execute plan synchronously; return (run_id, ordered results)."""
-        run_id = self._new_run_id()
+        run_id: UUID | None = None,
+        on_event: EventSink | None = None,
+    ) -> RunOutcome:
+        """Run every step, then synthesize, critique and sign off."""
+        loop = asyncio.get_running_loop()
+        started = time.perf_counter()
+        run_id = run_id or self._new_id()
+        workspace = self.workspace_for(str(conversation_id) if conversation_id else run_id.hex)
+        registry = self._tools or build_tool_registry(workspace)
         order = self._topological_order(plan)
+        await self._emit(on_event, {"type": "run_started", "run_id": str(run_id), "plan": plan.model_dump(mode="json"), "llm": self.llm_enabled})
         results: dict[UUID, StepRunResult] = {}
         ordered: list[StepRunResult] = []
-        loop = asyncio.new_event_loop()
-        try:
-            asyncio.set_event_loop(loop)
-            for step in order:
-                result = self.run_step(plan, step, run_id=run_id, conversation_id=conversation_id, prior_results=results)
-                # Persist TaskExecution row
-                te = TaskExecution(
-                    id=self._id_gen.new() if self._id_gen else uuid4(),
-                    conversation_id=str(conversation_id) if conversation_id else None,
-                    run_id=str(run_id),
-                    plan_step_id=str(step.id),
-                    agent_type=step.assigned_agent.value,
-                    description=step.description,
-                    status=result.status.value,
-                    input_tokens=result.tokens_in,
-                    output_tokens=result.tokens_out,
-                    cost_usd=result.cost_usd,
-                    duration_ms=result.duration_ms,
-                    error=result.error,
-                    result_preview=result.result_preview,
-                    metadata={
-                        "step_index": step.index,
-                        "dependencies": [str(d) for d in step.dependencies],
-                        "report_type": result.report_type,
-                        "user_id": user_id,
-                    },
+        for step in order:
+            caps = self._required_caps(step)
+            handle = self._spawn(step.assigned_agent.value, step.id.hex[:8], run_id, caps, conversation_id)
+            tools: Any = registry
+            if handle is not None and self._kernel is not None:
+                self._kernel.bind_tools(handle, registry)
+                tools = KernelToolGateway(registry=registry, kernel=self._kernel, handle=handle, loop=loop)
+            llm = self._llm_for(step.assigned_agent, handle, loop)
+            await self._emit(
+                on_event,
+                {
+                    "type": "step_started",
+                    "run_id": str(run_id),
+                    "step_id": str(step.id),
+                    "index": step.index,
+                    "agent_type": step.assigned_agent.value,
+                    "description": step.description,
+                },
+            )
+            try:
+                result = await asyncio.to_thread(
+                    self.run_step,
+                    plan,
+                    step,
+                    run_id=run_id,
+                    conversation_id=conversation_id,
+                    prior_results=results,
+                    llm=llm,
+                    tools=tools,
                 )
-                try:
-                    loop.run_until_complete(self._te_repo.create(te))
-                except Exception:
-                    # Cross-loop session isolation or missing tables — skip
-                    # persistence but keep plan execution on the happy path.
-                    pass
-                # Optionally append assistant message to conversation
-                if conversation_id is not None and self._conv_repo is not None and self._msg_repo is not None:
-                    if result.report_type in {
-                        "ResearchReport",
-                        "ReflectionReport",
-                        "CodingPatchReport",
-                    }:
-                        msg = Message(
-                            id=self._id_gen.new() if self._id_gen else uuid4(),
-                            conversation_id=conversation_id,
-                            role=MessageRole.ASSISTANT.value,
-                            content=f"[{result.report_type}] {result.result_preview}",
-                            tool_calls=[],
-                            created_at=te.created_at,
-                        )
-                        with contextlib.suppress(Exception):
-                            loop.run_until_complete(self._msg_repo.create(msg))
-                results[step.id] = result
-                ordered.append(result)
+            finally:
+                if handle is not None and self._kernel is not None:
+                    self._kernel.release_agent(handle)
+            await self._persist_step(plan, step, result, run_id, conversation_id, user_id)
+            results[step.id] = result
+            ordered.append(result)
+            await self._emit(on_event, {"type": "step_finished", "run_id": str(run_id), "step": result.to_dict()})
+        files_res = registry.invoke("files", {"operation": "tree", "path": "."}) if "files" in registry.names else None
+        files = [ln for ln in (files_res.stdout.splitlines() if files_res and files_res.success else []) if ln.strip()]
+        fin_handle = self._spawn(
+            "executor", f"final-{run_id.hex[:8]}", run_id, (Capability(CapabilityOp.SEND_MESSAGE, "final_answer"),), conversation_id
+        )
+        fin_llm = self._llm_for(AgentType.EXECUTOR, fin_handle, loop)
+        try:
+            answer, critic, verdict = await asyncio.to_thread(self._finish, plan, ordered, files, fin_llm)
         finally:
-            loop.close()
-        return run_id, ordered
+            if fin_handle is not None and self._kernel is not None:
+                self._kernel.release_agent(fin_handle)
+        decision = str(verdict.get("decision") or "")
+        status = {"signoff": "succeeded", "replan": "needs_review"}.get(decision, "failed")
+        fin_usage = getattr(fin_llm, "usage", None)
+        tokens_in = sum(r.tokens_in for r in ordered) + int(getattr(fin_usage, "tokens_in", 0) or 0)
+        tokens_out = sum(r.tokens_out for r in ordered) + int(getattr(fin_usage, "tokens_out", 0) or 0)
+        outcome = RunOutcome(
+            run_id=run_id,
+            plan=plan,
+            steps=ordered,
+            final_answer=answer,
+            verdict=verdict,
+            critic=critic,
+            status=status,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            cost_usd=self._cost(tokens_in, tokens_out, getattr(fin_llm, "model", None)),
+            duration_ms=(time.perf_counter() - started) * 1000.0,
+            workspace=str(workspace) if self._tools is None else "",
+            files=files,
+            llm_model=getattr(fin_llm, "model", None) or None,
+        )
+        if conversation_id is not None and self._msg_repo is not None:
+            msg = Message(
+                id=self._new_id(),
+                conversation_id=conversation_id,
+                role=MessageRole.ASSISTANT.value,
+                content=answer,
+                tool_calls=[],
+                prompt_tokens=tokens_in,
+                completion_tokens=tokens_out,
+                latency_ms=round(outcome.duration_ms, 2),
+            )
+            with contextlib.suppress(Exception):
+                await self._msg_repo.create(msg)
+        await self._emit(on_event, {"type": "run_finished", "run_id": str(run_id), "outcome": outcome.to_dict()})
+        return outcome
 
     async def run_plan_async(
         self,
@@ -463,13 +789,23 @@ class AgentSvc:
         conversation_id: UUID | None = None,
         user_id: str | None = None,
     ) -> tuple[UUID, list[StepRunResult]]:
-        """FastAPI-safe wrapper (offloads blocking agent code to thread pool)."""
-        return await asyncio.to_thread(
-            self.run_plan,
-            plan,
-            conversation_id=conversation_id,
-            user_id=user_id,
-        )
+        outcome = await self.execute(plan, conversation_id=conversation_id, user_id=user_id)
+        return outcome.run_id, outcome.steps
+
+    def run_plan(
+        self,
+        plan: ExecutionPlan,
+        *,
+        conversation_id: UUID | None = None,
+        user_id: str | None = None,
+    ) -> tuple[UUID, list[StepRunResult]]:
+        """Synchronous entry point (scripts, tests). Not for use inside an event loop."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            outcome = asyncio.run(self.execute(plan, conversation_id=conversation_id, user_id=user_id))
+            return outcome.run_id, outcome.steps
+        raise RuntimeError("AgentSvc.run_plan() called inside an event loop; await run_plan_async() instead")
 
 
 # ---------------------------------------------------------------------------
@@ -480,6 +816,7 @@ class AgentSvc:
 async def build_services_from_container(container) -> tuple[PlannerSvc, AgentSvc]:
     """Construct PlannerSvc + AgentSvc from a DI Container."""
     from noesis.core import ports
+    from noesis.kernel import Kernel
 
     te_repo = await container.get(ports.TaskExecutionRepositoryPort)
     conv_repo = await container.get(ports.ConversationRepositoryPort)
@@ -488,20 +825,27 @@ async def build_services_from_container(container) -> tuple[PlannerSvc, AgentSvc
         id_gen = await container.get(ports.IdGenPort)
     except Exception:
         id_gen = None
-    tools = _default_tool_registry()
-    return PlannerSvc(tools=tools), AgentSvc(
-        tools=tools,
+    try:
+        kernel = await container.get(Kernel)
+    except Exception:
+        kernel = None
+    return PlannerSvc(kernel=kernel), AgentSvc(
         task_exec_repo=te_repo,
         conversation_repo=conv_repo,
         message_repo=msg_repo,
         id_gen=id_gen,
+        kernel=kernel,
     )
 
 
 __all__ = [
+    "ALL_CAPABILITIES",
     "AgentSvc",
     "PlannerSvc",
+    "RunOutcome",
     "StepRunResult",
     "_default_tool_registry",
     "build_services_from_container",
+    "build_tool_registry",
+    "mint_token",
 ]

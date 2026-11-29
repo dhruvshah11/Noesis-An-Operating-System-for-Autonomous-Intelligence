@@ -19,6 +19,7 @@ from noesis.api.routes.kernel import router as kernel_router
 from noesis.api.routes.v1_m3 import auth_router, observability_router
 from noesis.api.routes.v1_m5 import router as m5_router
 from noesis.api.routes.v1_metrics import router as metrics_router
+from noesis.api.routes.v1_runs import router as runs_router
 
 router = APIRouter(tags=["v1"])
 
@@ -28,6 +29,7 @@ router.include_router(kernel_router)
 router.include_router(auth_router)
 router.include_router(observability_router)
 router.include_router(m5_router)
+router.include_router(runs_router)
 router.include_router(metrics_router)
 
 __all__ = ["router"]

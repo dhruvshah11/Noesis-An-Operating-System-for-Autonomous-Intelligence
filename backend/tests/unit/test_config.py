@@ -20,7 +20,7 @@ def test_settings_defaults_for_tests(monkeypatch) -> None:  # type: ignore[no-un
     assert s.app_name == "Noesis"
     assert s.app_env == "development"
     # LLMSettings field is named ``default_provider`` (not ``llm_default_provider``).
-    assert s.default_provider == "openai"
+    assert s.default_provider == "ollama"
 
 
 def test_debug_forbidden_in_production(monkeypatch) -> None:  # type: ignore[no-untyped-def]

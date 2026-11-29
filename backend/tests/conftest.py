@@ -14,6 +14,8 @@ Test marker semantics (registered in pyproject.toml):
 from __future__ import annotations
 
 import asyncio
+import os
+import tempfile
 from typing import TYPE_CHECKING
 
 import pytest_asyncio
@@ -24,6 +26,11 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
     from noesis.config import Settings
+
+# Unit tests never call a real model and never write into the repo: agents
+# run their deterministic heuristics and workspaces live in a temp dir.
+os.environ.setdefault("LLM_MODE", "off")
+os.environ.setdefault("WORKSPACE_ROOT", tempfile.mkdtemp(prefix="noesis-test-ws-"))
 
 # ---------------------------------------------------------------------------
 # Async event loop: scope=session avoids re-creating the loop per module.

@@ -55,6 +55,8 @@ dependencies = [
     "typer>=0.15.0",
     "alembic>=1.13.0",
     "prometheus-client>=0.21.0",
+    # Used at runtime by the coding agent (TestRunnerTool) to verify generated code.
+    "pytest>=8.3.0",
 ]
 
 [project.optional-dependencies]

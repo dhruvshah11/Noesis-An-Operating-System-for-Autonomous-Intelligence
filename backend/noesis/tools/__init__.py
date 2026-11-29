@@ -621,7 +621,7 @@ class FilesTool(ToolPort):
             "type": "object",
             "required": ["operation", "path"],
             "properties": {
-                "operation": {"type": "string", "enum": ["read", "write", "list", "mkdir", "delete"]},
+                "operation": {"type": "string", "enum": ["read", "write", "list", "tree", "mkdir", "delete"]},
                 "path": {"type": "string"},
                 "content": {"type": "string"},
                 "glob": {"type": "string"},
@@ -630,8 +630,25 @@ class FilesTool(ToolPort):
 
     def invoke(self, args: Mapping[str, Any]) -> ToolResult:
         op = _require(args, "operation", str)
-        if op not in self._ops:
+        allowed = self._ops | ({"tree"} if "list" in self._ops else set())
+        if op not in allowed:
             return ToolResult(success=False, exit_code=1, stderr=f"FilesTool: operation '{op}' disabled")
+        if op == "tree":
+            # Recursive listing of relative file paths (one per line).
+            try:
+                target = _is_safe_path(self._root, args.get("path", "."))
+            except ValueError as exc:
+                return ToolResult(success=False, exit_code=13, stderr=str(exc))
+            if not target.is_dir():
+                return ToolResult(success=False, exit_code=2, stderr=f"not a directory: {target}")
+            skip = {"__pycache__", ".pytest_cache", ".git", "node_modules", ".venv"}
+            with self._lock:
+                rows = [
+                    p.relative_to(self._root).as_posix()
+                    for p in sorted(target.rglob("*"))
+                    if p.is_file() and not (skip & set(p.relative_to(self._root).parts))
+                ]
+            return ToolResult(success=True, exit_code=0, stdout="\n".join(rows[:500]), structured={"count": len(rows)})
         if op == "list":
             try:
                 target = _is_safe_path(self._root, args.get("path", "."))
@@ -1180,6 +1197,112 @@ class DBTool(ToolPort):
 # ===========================================================================
 
 
+# ===========================================================================
+# Adapter : test_runner — run pytest / a script in a subprocess under a root
+# ===========================================================================
+
+
+class TestRunnerTool(ToolPort):
+    """Run ``pytest`` (or one Python file) inside the workspace root.
+
+    The child process gets a scrubbed environment (no API keys or secrets
+    from the server), its working directory is the workspace root, and it is
+    killed after ``timeout_s``.  This is process isolation, not a security
+    sandbox: deploy the backend in its container (as the compose files do) so
+    generated code cannot reach the host.
+    """
+
+    __test__ = False  # not a pytest test class despite the name
+
+    def __init__(self, allowed_root: Path, *, timeout_s: float = 60.0, max_output_chars: int = 12_000) -> None:
+        self._root = Path(allowed_root).resolve()
+        self._root.mkdir(parents=True, exist_ok=True)
+        self._timeout_s = timeout_s
+        self._max_out = max_output_chars
+
+    @property
+    def name(self) -> str:
+        return "test_runner"
+
+    @property
+    def description(self) -> str:
+        return "Run pytest (operation=pytest) or a Python file (operation=run) inside the workspace."
+
+    @property
+    def parameter_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "required": ["operation"],
+            "properties": {
+                "operation": {"type": "string", "enum": ["pytest", "run"]},
+                "path": {"type": "string", "description": "Test path (pytest) or script path (run); default '.'"},
+                "timeout_s": {"type": "number"},
+            },
+        }
+
+    def _env(self) -> dict[str, str]:
+        keep = {"PATH", "LANG", "LC_ALL", "SYSTEMROOT", "TMP", "TEMP", "TMPDIR"}
+        env = {k: v for k, v in os.environ.items() if k in keep}
+        env["HOME"] = str(self._root)
+        env["PYTHONPATH"] = str(self._root)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        return env
+
+    def invoke(self, args: Mapping[str, Any]) -> ToolResult:
+        import sys
+
+        op = _require(args, "operation", str)
+        rel = str(args.get("path") or ".")
+        try:
+            target = _is_safe_path(self._root, rel)
+        except ValueError as exc:
+            return ToolResult(success=False, exit_code=13, stderr=str(exc))
+        timeout = float(args.get("timeout_s") or self._timeout_s)
+        timeout = max(1.0, min(timeout, self._timeout_s * 5))
+        if op == "pytest":
+            cmd = [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "--rootdir", str(self._root)]
+            cmd.append(str(target))
+        elif op == "run":
+            if not target.is_file():
+                return ToolResult(success=False, exit_code=2, stderr=f"not a file: {rel}")
+            cmd = [sys.executable, str(target)]
+        else:
+            return ToolResult(success=False, exit_code=1, stderr=f"unknown operation {op!r}")
+        try:
+            proc = subprocess.run(  # fixed argv, no shell
+                cmd,
+                cwd=self._root,
+                env=self._env(),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            out = exc.stdout if isinstance(exc.stdout, str) else ""
+            return ToolResult(success=False, exit_code=124, stdout=out[-self._max_out :], stderr=f"timed out after {timeout:g}s")
+        # pytest exit code 5 = "no tests collected"
+        structured: dict[str, Any] = {"returncode": proc.returncode}
+        if op == "pytest":
+            m = re.search(r"(\d+) passed", proc.stdout)
+            f = re.search(r"(\d+) failed", proc.stdout)
+            e = re.search(r"(\d+) error", proc.stdout)
+            structured.update(
+                passed=int(m.group(1)) if m else 0,
+                failed=int(f.group(1)) if f else 0,
+                errors=int(e.group(1)) if e else 0,
+                no_tests=proc.returncode == 5,
+            )
+        return ToolResult(
+            success=proc.returncode == 0,
+            exit_code=proc.returncode,
+            stdout=proc.stdout[-self._max_out :],
+            stderr=proc.stderr[-self._max_out :],
+            structured=structured,
+        )
+
+
 class WebFetchTool(ToolPort):
     """Fetch a URL and strip HTML to human-readable text.
 
@@ -1260,6 +1383,7 @@ __all__ = [
     "GitHubTool",
     "PythonSandboxTool",
     "ShellTool",
+    "TestRunnerTool",
     "ToolArtifact",
     "ToolPort",
     "ToolRegistry",

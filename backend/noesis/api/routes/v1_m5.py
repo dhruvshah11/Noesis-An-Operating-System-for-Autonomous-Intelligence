@@ -65,7 +65,6 @@ from noesis.types import (
     MessageRole,
     Page,
     PageParams,
-    TaskStatus,
 )
 
 router = APIRouter(tags=["v1.m5"])
@@ -80,7 +79,9 @@ router = APIRouter(tags=["v1.m5"])
 async def _get_container(request: Request):
     from noesis.core.di import build_default_container
 
-    c = getattr(request.app.state, "di_container", None)
+    # The lifespan stores the container (and its started kernel) on
+    # app.state.container; fall back to a lazily-built one only outside it.
+    c = getattr(request.app.state, "container", None) or getattr(request.app.state, "di_container", None)
     if c is None:
         c = build_default_container()
         request.app.state.di_container = c
@@ -113,8 +114,13 @@ async def get_te_repo(request: Request) -> ports.TaskExecutionRepositoryPort:
 
 
 async def get_services(request: Request):
+    services = getattr(request.app.state, "services", None)
+    if services is not None:
+        return services
     container = await _get_container(request)
-    return await build_services_from_container(container)
+    services = await build_services_from_container(container)
+    request.app.state.services = services
+    return services
 
 
 # ---------------------------------------------------------------------------
@@ -399,57 +405,56 @@ class AgentManifest(BaseModel):
     report_type: str | None = None
 
 
-_BUILTIN_AGENTS: list[AgentManifest] = [
-    AgentManifest(
-        name="planner",
-        agent_type=AgentType.PLANNER.value,
-        description="Decompose a goal into a dependency-ordered ExecutionPlan (seeded deterministic).",
-        required_capabilities=["rag_search:*"],
-        report_type="PlannerReport",
-    ),
-    AgentManifest(
-        name="research",
-        agent_type=AgentType.RESEARCH.value,
-        description="Seed-URL-driven cross-source research report.",
-        required_capabilities=["tool_invoke:web_fetch"],
-        report_type="ResearchReport",
-    ),
-    AgentManifest(
-        name="coding",
-        agent_type=AgentType.CODING.value,
-        description="Instruction→patch-list alpha CodingAgent with dry-run diff.",
-        required_capabilities=["tool_invoke:files", "tool_invoke:shell"],
-        report_type="CodingPatchReport",
-    ),
-    AgentManifest(
-        name="reflection",
-        agent_type=AgentType.REFLECTION.value,
-        description="Mistake-detector + confidence scorer + replan recommender.",
-        required_capabilities=["memory_read:*"],
-        report_type="ReflectionReport",
-    ),
-    AgentManifest(
-        name="memory",
-        agent_type=AgentType.MEMORY.value,
-        description="Placeholder — 6-tier memory curator (M2).",
-        required_capabilities=["memory_write:*"],
-        report_type=None,
-    ),
-    AgentManifest(
-        name="rag",
-        agent_type=AgentType.RAG.value,
-        description="Placeholder — document/RAG ingestion agent (M2).",
-        required_capabilities=["rag_ingest:*"],
-        report_type=None,
-    ),
-    AgentManifest(
-        name="tool",
-        agent_type=AgentType.TOOL.value,
-        description="Placeholder — safe tool-invocation agent (M3).",
-        required_capabilities=["tool_invoke:*"],
-        report_type=None,
-    ),
-]
+_AGENT_DESCRIPTIONS: dict[AgentType, str] = {
+    AgentType.PLANNER: "Decomposes a goal into a dependency-ordered plan (LLM, or seeded deterministic fallback).",
+    AgentType.RESEARCH: "Answers research questions; fetches and cites URLs found in the goal.",
+    AgentType.CODING: "Writes complete files into the run workspace and iterates until its pytest suite passes.",
+    AgentType.MEMORY: "Recalls and stores long-term memory for the user/project.",
+    AgentType.RAG: "Retrieves passages from uploaded documents and answers with citations.",
+    AgentType.TOOL: "Chooses and invokes registered tools under the step's capability token.",
+    AgentType.REFLECTION: "Reviews combined results for errors, gaps and failing tools; recommends replans.",
+    AgentType.JUDGE: "Ranks candidate answers and picks a winner.",
+    AgentType.CRITIC: "Scores a draft on structure, clarity, citations, completeness and correctness.",
+    AgentType.EXECUTOR: "Final sign-off gate: signoff / replan / reject from plan health and critic score.",
+    AgentType.SUPERVISOR: "Builds a sub-task tree and accounts for the sub-tokens a fan-out would mint.",
+    AgentType.ORCHESTRATOR: "Declares fan-out workers and a join policy (all / any / majority).",
+}
+
+_REPORT_TYPES: dict[AgentType, str] = {
+    AgentType.PLANNER: "PlannerReport",
+    AgentType.RESEARCH: "ResearchReport",
+    AgentType.CODING: "CodingPatchReport",
+    AgentType.MEMORY: "MemoryReport",
+    AgentType.RAG: "RAGReport",
+    AgentType.TOOL: "ToolReport",
+    AgentType.REFLECTION: "ReflectionReport",
+    AgentType.JUDGE: "JudgeReport",
+    AgentType.CRITIC: "CriticReport",
+    AgentType.EXECUTOR: "ExecutorReport",
+    AgentType.SUPERVISOR: "SupervisorReport",
+    AgentType.ORCHESTRATOR: "OrchestratorReport",
+}
+
+
+def _builtin_agents() -> list[AgentManifest]:
+    from noesis.agents.core import AgentRoster
+
+    out: list[AgentManifest] = []
+    for at in AgentRoster.all_types():
+        cls = AgentRoster.registry()[at]
+        out.append(
+            AgentManifest(
+                name=at.value,
+                agent_type=at.value,
+                description=_AGENT_DESCRIPTIONS.get(at, ""),
+                required_capabilities=[f"{c.op.value}:{c.target}" for c in cls.required_capabilities],
+                report_type=_REPORT_TYPES.get(at),
+            )
+        )
+    return out
+
+
+_BUILTIN_AGENTS: list[AgentManifest] = _builtin_agents()
 
 
 @router.get("/agents", response_model=APIEnvelope)
@@ -471,38 +476,43 @@ async def invoke_agent(
     req_id: RequestID,
     body: AgentInvokeReq,
 ):
-    from noesis.agents.core import (
-        AgentRunContext,
-        CodingAgent,
-        PlannerAgent,
-        ReflectionAgent,
-        ResearchAgent,
-    )
-    from noesis.services import _default_tool_registry
-    from noesis.services.kernel_services import ALL_CAPABILITIES, mint_token
+    from noesis.agents.core import AgentRoster, AgentRunContext
+    from noesis.agents.llm import KernelLLM, KernelToolGateway
+    from noesis.services.kernel_services import MODEL_CAP, build_tool_registry, mint_token
 
-    agents = {
-        "planner": (PlannerAgent, PlannerAgent().required_capabilities),
-        "research": (ResearchAgent, ResearchAgent().required_capabilities),
-        "coding": (CodingAgent, CodingAgent().required_capabilities),
-        "reflection": (ReflectionAgent, ReflectionAgent().required_capabilities),
-    }
-    entry = agents.get(body.agent)
-    if entry is None:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown agent '{body.agent}'")
-    cls, caps = entry
-    instance = cls()
-    tools = _default_tool_registry()
-    token = mint_token(subject=f"api:{body.agent}", capabilities=tuple(caps), ttl_s=600)
-    ctx = AgentRunContext(
-        token=token,
-        capabilities=tuple(caps) or ALL_CAPABILITIES,
-        tools=tools,
-        request_id=req_id,
-    )
-    loop = asyncio.get_event_loop()
-    out = await loop.run_in_executor(None, instance.run, dict(body.state), ctx)
-    return ok_envelope(out, request_id=req_id)
+    try:
+        agent_type = AgentType(body.agent)
+    except ValueError:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown agent '{body.agent}'") from None
+    instance = AgentRoster.get(agent_type)
+    caps = tuple(instance.required_capabilities)
+    _planner, agent_svc = await get_services(request)
+    workspace = agent_svc.workspace_for(f"invoke-{agent_type.value}")
+    registry = build_tool_registry(workspace)
+    kernel = getattr(request.app.state, "kernel", None)
+    token = mint_token(subject=f"api:{body.agent}", capabilities=caps, ttl_s=600)
+    handle = None
+    llm = None
+    tools: Any = registry
+    if kernel is not None:
+        loop = asyncio.get_running_loop()
+        handle = kernel.spawn_agent(
+            agent_id=f"api-{agent_type.value}-{uuid4().hex[:6]}", agent_type=agent_type.value, capabilities=[*caps, MODEL_CAP]
+        )
+        kernel.bind_tools(handle, registry)
+        tools = KernelToolGateway(registry=registry, kernel=kernel, handle=handle, loop=loop)
+        if kernel.has_chat_port:
+            llm = KernelLLM(kernel=kernel, handle=handle, loop=loop, model=kernel.chat_model or "")
+    ctx = AgentRunContext(token=token, capabilities=caps, tools=tools, request_id=req_id, llm=llm)
+    try:
+        out = await asyncio.to_thread(instance.run, dict(body.state), ctx)
+    finally:
+        if handle is not None:
+            kernel.release_agent(handle)
+    out.pop("memory_agent", None)
+    usage = getattr(llm, "usage", None)
+    meta = {"llm_calls": getattr(usage, "calls", 0), "tokens_in": getattr(usage, "tokens_in", 0), "tokens_out": getattr(usage, "tokens_out", 0)}
+    return ok_envelope(out, request_id=req_id, meta=meta)
 
 
 # ===========================================================================
@@ -521,7 +531,7 @@ class PlanReq(BaseModel):
 @router.post("/runs/plan", response_model=APIEnvelope)
 async def plan_goal(request: Request, req_id: RequestID, body: PlanReq):
     _planner_svc, _agent_svc = await get_services(request)
-    report = _planner_svc.plan(body.goal, seed=body.seed, conversation_id=body.conversation_id)
+    report = await _planner_svc.plan_async(body.goal, seed=body.seed, conversation_id=body.conversation_id)
     data = report.model_dump(mode="json")
     return ok_envelope(data, request_id=req_id)
 
@@ -536,30 +546,14 @@ class ExecuteReq(BaseModel):
 
 @router.post("/runs/execute", response_model=APIEnvelope)
 async def execute_plan(request: Request, req_id: RequestID, body: ExecuteReq):
+    """Execute a plan synchronously (the request waits for the whole run).
+
+    For long LLM runs prefer ``POST /v1/runs`` + the SSE event stream.
+    """
     _planner_svc, agent_svc = await get_services(request)
     plan = ExecutionPlan.model_validate(body.plan)
-    run_id, results = await agent_svc.run_plan_async(plan, conversation_id=body.conversation_id, user_id=body.user_id)
-    data = {
-        "run_id": str(run_id),
-        "steps": [
-            {
-                "step_id": str(r.step_id),
-                "agent_type": r.agent_type,
-                "status": TaskStatus(r.status).name,
-                "status_code": r.status.value,
-                "duration_ms": r.duration_ms,
-                "tokens_in": r.tokens_in,
-                "tokens_out": r.tokens_out,
-                "cost_usd": r.cost_usd,
-                "result_preview": r.result_preview,
-                "report_type": r.report_type,
-                "report": r.report,
-                "error": r.error,
-            }
-            for r in results
-        ],
-    }
-    return ok_envelope(data, request_id=req_id)
+    outcome = await agent_svc.execute(plan, conversation_id=body.conversation_id, user_id=body.user_id)
+    return ok_envelope(outcome.to_dict(), request_id=req_id)
 
 
 @router.get("/runs/{run_id}/executions", response_model=APIEnvelope)

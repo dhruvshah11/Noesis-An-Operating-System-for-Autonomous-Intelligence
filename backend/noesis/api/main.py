@@ -92,6 +92,25 @@ async def lifespan(app: FastAPI):
     # Initialise SQL (auto-create tables in dev)
     await init_database(create_tables=settings.app_env == "development")
 
+    # Language model: probe per LLM_MODE and register on the kernel.
+    from noesis.services import build_services_from_container
+    from noesis.services.llm_setup import configure_llm
+    from noesis.services.runs import RunManager
+
+    app.state.llm_status = await configure_llm(kernel, settings)
+    planner_svc, agent_svc = await build_services_from_container(container)
+    app.state.services = (planner_svc, agent_svc)
+    from noesis.core import ports as _ports
+
+    app.state.runs = RunManager(
+        planner=planner_svc,
+        agents=agent_svc,
+        conversation_repo=await container.get(_ports.ConversationRepositoryPort),
+        message_repo=await container.get(_ports.MessageRepositoryPort),
+        max_concurrent=settings.max_concurrent_runs,
+        run_timeout_s=settings.run_timeout_s,
+    )
+
     # Warm up downstream clients (first connection is expensive)
     try:
         from noesis.database.qdrant import get_qdrant
@@ -118,6 +137,10 @@ async def lifespan(app: FastAPI):
     # Windows/IOCP must not hang forever, otherwise integration tests hang.
     log.info("app.shutdown")
     try:
+        await asyncio.wait_for(app.state.runs.shutdown(), timeout=3)
+    except Exception as exc:  # pragma: no cover - best effort
+        log.warning("app.runs.shutdown_failed", error=str(exc))
+    try:
         await asyncio.wait_for(plugin_manager.shutdown_all(), timeout=2)
     except Exception as exc:  # pragma: no cover - best effort
         log.warning("app.plugins.shutdown_failed", error=str(exc))
@@ -125,6 +148,12 @@ async def lifespan(app: FastAPI):
         await asyncio.wait_for(container.aclose(), timeout=2)
     except Exception as exc:  # pragma: no cover - best effort
         log.warning("app.container.close_failed", error=str(exc))
+    port = getattr(kernel, "_chat_port", None)
+    if port is not None and hasattr(port, "aclose"):
+        try:
+            await asyncio.wait_for(port.aclose(), timeout=2)
+        except Exception:  # pragma: no cover - best effort
+            pass
 
 
 def _validation_error_handler(request: Request, exc: RequestValidationError) -> Response:

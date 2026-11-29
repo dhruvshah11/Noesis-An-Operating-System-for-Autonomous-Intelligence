@@ -258,7 +258,7 @@ def test_plannersvc_plan_returns_valid_plannerreport(svc_pair):
 # ===========================================================================
 
 
-def test_agentsvc_run_step_unimplemented_agenttype_returns_awaiting_input(svc_pair):
+def test_agentsvc_run_step_memory_agent_is_wired(svc_pair):
     _planner, agent = svc_pair
     step = PlanStep(
         index=0,
@@ -271,8 +271,9 @@ def test_agentsvc_run_step_unimplemented_agenttype_returns_awaiting_input(svc_pa
     plan = ExecutionPlan(goal="Memory compression test plan mvp", steps=[step], reasoning="pytest")
     res = agent.run_step(plan, step, run_id=uuid.uuid4(), conversation_id=None, prior_results={})
     assert isinstance(res, StepRunResult)
-    assert res.status == TaskStatus.AWAITING_INPUT
-    assert "future milestone" in res.result_preview
+    # All 12 rostered agents run in the runtime now (no "not wired" stub).
+    assert res.status == TaskStatus.SUCCESS
+    assert res.report_type == "MemoryReport"
 
 
 def test_agentsvc_run_step_research_agent_runs_and_returns_success(svc_pair):

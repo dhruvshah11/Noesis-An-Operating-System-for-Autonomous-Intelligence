@@ -22,11 +22,13 @@ import hashlib
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import UUID, uuid4, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from noesis.agents import prompts as _prompts
+from noesis.agents.llm import LLMUnavailable, clip, complete_json
 from noesis.kernel.capabilities import Capability, CapabilityOp, CapabilityToken, PermissionDenied
 from noesis.memory import MemoryEntry, PromotionController, PromotionReport
 from noesis.memory.promotion import TIER_INDRIYA
@@ -41,6 +43,9 @@ from noesis.types import (
     TaskStatus,
     TriStateDecision,
 )
+
+if TYPE_CHECKING:
+    from noesis.agents.llm import AgentLLM
 
 # ---------------------------------------------------------------------------
 # Shared domain models
@@ -68,6 +73,7 @@ class ResearchReport(BaseModel):
     summary: str
     conflicts: list[str] = Field(default_factory=list)
     confidence: float = Field(ge=0.0, le=1.0)
+    mode: str = "heuristic"
 
 
 class Mistake(BaseModel):
@@ -87,6 +93,7 @@ class ReflectionReport(BaseModel):
     mistakes: list[Mistake] = Field(default_factory=list)
     replan_recommended: bool = False
     replan_steps: list[str] = Field(default_factory=list)
+    mode: str = "heuristic"
 
 
 class PatchStep(BaseModel):
@@ -109,6 +116,10 @@ class CodingPatchReport(BaseModel):
     docs_added: list[str] = Field(default_factory=list)
     summary: str
     confidence: float = Field(ge=0.0, le=1.0)
+    files_written: list[str] = Field(default_factory=list)
+    test_result: dict[str, Any] | None = None
+    attempts: int = 0
+    mode: str = "heuristic"
 
 
 # ---------------------------------------------------------------------------
@@ -129,6 +140,8 @@ class AgentRunContext:
     tools: ToolRegistry
     request_id: str = ""
     workspace_id: str | None = None
+    llm: AgentLLM | None = None
+    """Model access for this step; ``None`` means use deterministic heuristics."""
 
 
 class Agent(ABC):
@@ -154,6 +167,30 @@ class Agent(ABC):
 # ---------------------------------------------------------------------------
 # Helpers shared across agents
 # ---------------------------------------------------------------------------
+
+
+def _llm(ctx: AgentRunContext | None) -> AgentLLM | None:
+    return ctx.llm if ctx is not None else None
+
+
+def _prior_outputs(state: dict[str, Any], limit: int = 6000) -> str:
+    """Render earlier step results as compact context for a prompt."""
+    blocks: list[str] = []
+    for prior in state.get("prior_steps") or []:
+        report = prior.get("report") or {}
+        text = ""
+        if isinstance(report, dict):
+            text = str(report.get("summary") or report.get("overall") or report.get("final_answer") or "")
+            files = report.get("files_written") or []
+            if files:
+                text += f"\nFiles written: {', '.join(files)}"
+            tr = report.get("test_result")
+            if isinstance(tr, dict):
+                text += f"\nTests: passed={tr.get('passed')} failed={tr.get('failed')} ok={tr.get('ok')}"
+        if not text:
+            text = str(prior.get("preview") or "")
+        blocks.append(f"### Step ({prior.get('agent_type')}, {prior.get('status_name', prior.get('status'))})\n{text.strip()}")
+    return clip("\n\n".join(blocks), limit)
 
 
 def _add_result_status(state: dict[str, Any], *, status: TaskStatus, report: BaseModel | None) -> dict[str, Any]:
@@ -237,6 +274,47 @@ class ResearchAgent(Agent):
                 conflicts.append(f" '{a}' claim in {presence_a} vs '{b}' claim in {presence_b}")
         return conflicts
 
+    def _run_llm(self, state: dict[str, Any], ctx: AgentRunContext, llm: AgentLLM, query: str) -> dict[str, Any]:
+        goal = str(state.get("goal") or "")
+        seed_urls: list[str] = list(state.get("seed_urls", []) or [])
+        for url in _URL.findall(f"{goal} {query}"):
+            if url not in seed_urls:
+                seed_urls.append(url.rstrip(".,;"))
+        citations: list[CitationRef] = []
+        source_blocks: list[str] = []
+        for i, url in enumerate(seed_urls[: self._max_sources]):
+            try:
+                title, body = self._fetch(url, ctx)
+            except PermissionDenied:
+                continue
+            if not body or body.startswith("fetch failed"):
+                continue
+            sid = f"src{i:02d}"
+            citations.append(CitationRef(source_id=sid, source_kind="url", location=url, title=title, snippet=body[:300]))
+            source_blocks.append(f"[{sid}] {title or url}\n{clip(body, 3000)}")
+        prompt = f"Overall goal: {goal}\nResearch question: {query}\n"
+        prior = _prior_outputs(state, 3000)
+        if prior:
+            prompt += f"\nEarlier results:\n{prior}\n"
+        if source_blocks:
+            prompt += "\nSources:\n" + "\n\n".join(source_blocks)
+        else:
+            prompt += "\nNo external sources are available for this step."
+        call = llm.complete(prompt, system=_prompts.RESEARCH_SYSTEM, max_tokens=1200)
+        answer = call.content.strip()
+        if not answer:
+            raise LLMUnavailable("empty research answer")
+        report = ResearchReport(
+            query=query,
+            plan=self._plan(query, seed_urls),
+            sources=citations,
+            summary=answer,
+            conflicts=self._conflict([b for b in source_blocks]) if len(source_blocks) > 1 else [],
+            confidence=0.8 if citations else 0.6,
+            mode="llm",
+        )
+        return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
+
     def run(self, state: dict[str, Any], ctx: AgentRunContext) -> dict[str, Any]:
         query = str(state.get("query", "")).strip()
         if not query:
@@ -245,6 +323,12 @@ class ResearchAgent(Agent):
                 status=TaskStatus.FAILED,
                 report=ResearchReport(query="", plan=[], sources=[], summary="Missing 'query' in state.", confidence=0.0),
             )
+        llm = _llm(ctx)
+        if llm is not None:
+            try:
+                return self._run_llm(state, ctx, llm, query)
+            except LLMUnavailable as exc:
+                state = {**state, "llm_fallback_reason": str(exc)[:300]}
         seed_urls: list[str] = list(state.get("seed_urls", []) or [])
         plan = self._plan(query, seed_urls)
         # If no seed URLs, make a plan-only dry-run report (no outbound fetch
@@ -319,6 +403,54 @@ class ReflectionAgent(Agent):
         return codes
 
     def run(self, state: dict[str, Any], ctx: AgentRunContext) -> dict[str, Any]:
+        out = self._run_heuristic(state, ctx)
+        llm = _llm(ctx)
+        if llm is None or not str(state.get("answer") or "").strip():
+            return out
+        try:
+            return self._refine_with_llm(state, out, llm)
+        except LLMUnavailable as exc:
+            out["llm_fallback_reason"] = str(exc)[:300]
+            return out
+
+    def _refine_with_llm(self, state: dict[str, Any], heuristic_out: dict[str, Any], llm: AgentLLM) -> dict[str, Any]:
+        base = ReflectionReport.model_validate(heuristic_out["report"])
+        goal = str(state.get("goal") or "")
+        prompt = f"Goal: {goal}\n\nWork produced so far:\n{clip(str(state.get('answer') or ''), 7000)}"
+        data = complete_json(llm, prompt, system=_prompts.REFLECTION_SYSTEM, max_tokens=700)
+        if not isinstance(data, dict):
+            raise LLMUnavailable("reflection JSON was not an object")
+        mistakes = [m for m in base.mistakes if m.kind != "missing_citations"]
+        for issue in data.get("issues") or []:
+            if not isinstance(issue, dict) or not issue.get("description"):
+                continue
+            sev = str(issue.get("severity") or "medium").lower()
+            mistakes.append(
+                Mistake(
+                    kind=str(issue.get("kind") or "issue")[:60],
+                    severity=sev if sev in {"low", "medium", "high"} else "medium",
+                    description=str(issue["description"])[:500],
+                    evidence={"source": "llm"},
+                )
+            )
+        try:
+            llm_conf = float(data.get("confidence"))
+        except (TypeError, ValueError):
+            llm_conf = base.confidence
+        tool_penalty = 0.2 * sum(1 for m in mistakes if m.kind == "tool_failures")
+        confidence = round(max(0.0, min(1.0, llm_conf) - tool_penalty), 3)
+        replan = [str(x)[:300] for x in (data.get("replan_steps") or []) if str(x).strip()]
+        report = ReflectionReport(
+            confidence=confidence,
+            overall=str(data.get("summary") or base.overall)[:1000],
+            mistakes=mistakes,
+            replan_recommended=confidence < 0.6 or any(m.severity == "high" for m in mistakes),
+            replan_steps=replan or base.replan_steps,
+            mode="llm",
+        )
+        return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
+
+    def _run_heuristic(self, state: dict[str, Any], ctx: AgentRunContext) -> dict[str, Any]:
         answer: str = str(state.get("answer", "") or "")
         tool_calls: list[dict[str, Any]] = list(state.get("tool_calls", []) or [])
         citations_provided = bool(state.get("citations"))
@@ -517,7 +649,145 @@ class CodingAgent(Agent):
                 lines = lines[:start] + replacement + lines[start + len(orig_lines) :]
         return "\n".join(lines) + ("\n" if source.endswith("\n") else "")
 
+    # -- LLM path: write complete files into the workspace, then run tests --
+
+    _MAX_CONTEXT_FILES = 8
+    _MAX_REPAIRS = 2
+
+    def _workspace_snapshot(self, ctx: AgentRunContext) -> tuple[list[str], str]:
+        paths = self._list_files(ctx)
+        blocks: list[str] = []
+        budget = 6000
+        for rel in paths[: self._MAX_CONTEXT_FILES]:
+            r = ctx.tools.invoke("files", {"operation": "read", "path": rel}, token=ctx.token, capabilities=ctx.capabilities)
+            if not r.success:
+                continue
+            body = clip(r.stdout, 2000)
+            if budget - len(body) < 0:
+                break
+            budget -= len(body)
+            blocks.append(f"--- {rel} ---\n{body}")
+        return paths, "\n".join(blocks)
+
+    def _list_files(self, ctx: AgentRunContext) -> list[str]:
+        r = ctx.tools.invoke("files", {"operation": "tree", "path": "."}, token=ctx.token, capabilities=ctx.capabilities)
+        if not r.success:
+            return []
+        return [ln for ln in r.stdout.splitlines() if ln.strip()]
+
+    @staticmethod
+    def _clean_files(data: Any) -> tuple[str, list[tuple[str, str]]]:
+        if not isinstance(data, dict):
+            raise LLMUnavailable("coding JSON was not an object")
+        files: list[tuple[str, str]] = []
+        for f in data.get("files") or []:
+            if not isinstance(f, dict):
+                continue
+            path = str(f.get("path") or "").strip().lstrip("/").replace("\\", "/")
+            content = f.get("content")
+            if not path or ".." in path.split("/") or not isinstance(content, str):
+                continue
+            files.append((path, content if content.endswith("\n") else content + "\n"))
+        if not files:
+            raise LLMUnavailable("model returned no files")
+        return str(data.get("summary") or "").strip(), files
+
+    def _write(self, ctx: AgentRunContext, files: list[tuple[str, str]], before: dict[str, str]) -> list[PatchStep]:
+        patches: list[PatchStep] = []
+        for path, content in files:
+            if path not in before:
+                old = ctx.tools.invoke("files", {"operation": "read", "path": path}, token=ctx.token, capabilities=ctx.capabilities)
+                before[path] = old.stdout if old.success else ""
+            res = ctx.tools.invoke("files", {"operation": "write", "path": path, "content": content}, token=ctx.token, capabilities=ctx.capabilities)
+            if not res.success:
+                raise LLMUnavailable(f"could not write {path}: {res.stderr}")
+            patches.append(
+                PatchStep(target_file=path, operation="write", original=clip(before[path], 4000), proposed=clip(content, 4000), start_line_hint=0)
+            )
+        return patches
+
+    def _run_tests(self, ctx: AgentRunContext, paths: list[str]) -> dict[str, Any] | None:
+        test_files = [p for p in paths if p.endswith(".py") and (p.split("/")[-1].startswith("test_") or p.split("/")[-1].endswith("_test.py"))]
+        if not test_files or "test_runner" not in getattr(ctx.tools, "names", []):
+            return None
+        try:
+            r = ctx.tools.invoke("test_runner", {"operation": "pytest", "path": "."}, token=ctx.token, capabilities=ctx.capabilities)
+        except PermissionDenied as exc:
+            return {"ok": False, "denied": True, "output": str(exc)[:500], "passed": 0, "failed": 0}
+        return {
+            "ok": r.success,
+            "exit_code": r.exit_code,
+            "passed": int(r.structured.get("passed", 0)),
+            "failed": int(r.structured.get("failed", 0)),
+            "errors": int(r.structured.get("errors", 0)),
+            "output": clip((r.stdout + "\n" + r.stderr).strip(), 4000),
+        }
+
+    def _run_llm(self, state: dict[str, Any], ctx: AgentRunContext, llm: AgentLLM) -> dict[str, Any]:
+        goal = str(state.get("goal") or "")
+        task = str(state.get("step_description") or state.get("instructions") or goal)
+        existing, snapshot = self._workspace_snapshot(ctx)
+        prompt = f"Overall goal: {goal}\nYour task: {task}\n"
+        if state.get("target_file"):
+            prompt += f"Target file: {state['target_file']}\n"
+        prior = _prior_outputs(state, 2500)
+        if prior:
+            prompt += f"\nEarlier results:\n{prior}\n"
+        prompt += f"\nWorkspace files: {', '.join(existing) if existing else '(empty)'}\n"
+        if snapshot:
+            prompt += f"\nCurrent contents:\n{snapshot}\n"
+        data = complete_json(llm, prompt, system=_prompts.CODING_SYSTEM, max_tokens=3000)
+        summary, files = self._clean_files(data)
+        before: dict[str, str] = {}
+        patches = self._write(ctx, files, before)
+        written = [p for p, _ in files]
+        attempts = 1
+        test_result = self._run_tests(ctx, self._list_files(ctx))
+        while test_result is not None and not test_result["ok"] and not test_result.get("denied") and attempts <= self._MAX_REPAIRS:
+            attempts += 1
+            current = "\n".join(f"--- {p} ---\n{clip(c, 2500)}" for p, c in files)
+            repair = f"{prompt}\nFiles you wrote:\n{current}\n\nTest output:\n{test_result['output']}\n\n{_prompts.CODING_REPAIR_SUFFIX}"
+            try:
+                data = complete_json(llm, repair, system=_prompts.CODING_SYSTEM, max_tokens=3000)
+                summary2, fixed = self._clean_files(data)
+            except LLMUnavailable:
+                break
+            summary = summary2 or summary
+            merged = dict(files)
+            merged.update(dict(fixed))
+            files = list(merged.items())
+            patches = self._write(ctx, files, before)
+            written = sorted({*written, *(p for p, _ in fixed)})
+            test_result = self._run_tests(ctx, self._list_files(ctx))
+        if test_result is None:
+            status, confidence, test_line = TaskStatus.SUCCESS, 0.6, "No tests were run."
+        elif test_result["ok"]:
+            status, confidence = TaskStatus.SUCCESS, 0.9
+            test_line = f"Tests passed ({test_result['passed']} passed) after {attempts} attempt(s)."
+        else:
+            status, confidence = TaskStatus.FAILED, 0.25
+            test_line = f"Tests still failing after {attempts} attempt(s): {test_result['failed']} failed, {test_result['errors']} errors."
+        report = CodingPatchReport(
+            target_file=written[0],
+            plan_steps=[f"write {p}" for p in written] + (["run pytest"] if test_result is not None else []),
+            patches=patches,
+            tests_added=[p for p in written if p.split("/")[-1].startswith("test_")],
+            summary=f"{summary}\n\n{test_line}".strip(),
+            confidence=confidence,
+            files_written=written,
+            test_result=test_result,
+            attempts=attempts,
+            mode="llm",
+        )
+        return _add_result_status(state, status=status, report=report)
+
     def run(self, state: dict[str, Any], ctx: AgentRunContext) -> dict[str, Any]:
+        llm = _llm(ctx)
+        if llm is not None and not state.get("instructions"):
+            try:
+                return self._run_llm(state, ctx, llm)
+            except LLMUnavailable as exc:
+                state = {**state, "llm_fallback_reason": str(exc)[:300]}
         target_file = str(state.get("target_file", "") or "")
         instructions = str(state.get("instructions", "") or "")
         if not target_file or not instructions:
@@ -778,6 +1048,12 @@ class PlannerAgent(Agent):
                 report=PlannerReport(goal=padded_goal, plan=empty_plan),
             )
         goal = goal_raw
+        llm = _llm(ctx)
+        if llm is not None:
+            try:
+                return self._run_llm(state, ctx, llm, goal)
+            except LLMUnavailable as exc:
+                state = {**state, "llm_fallback_reason": str(exc)[:300]}
         rand = self._rng(seed if seed else 1337)
         tokens = self._tokenise(goal)
         # NOTE: do NOT use the builtin hash(goal) here — Python's default hash
@@ -910,6 +1186,91 @@ class PlannerAgent(Agent):
                 steps=steps,
                 reasoning="\n".join(reasoning_lines),
             )
+        return self._finalize(state, ctx, goal, plan, tokens, is_deterministic)
+
+    _LLM_AGENTS: ClassVar[dict[str, AgentType]] = {
+        "research": AgentType.RESEARCH,
+        "coding": AgentType.CODING,
+        "code": AgentType.CODING,
+        "rag": AgentType.RAG,
+        "memory": AgentType.MEMORY,
+        "tool": AgentType.TOOL,
+        "judge": AgentType.JUDGE,
+        "critic": AgentType.CRITIC,
+    }
+    _TOOL_HINTS: ClassVar[dict[AgentType, list[str]]] = {
+        AgentType.RESEARCH: ["web_fetch"],
+        AgentType.CODING: ["files", "test_runner"],
+        AgentType.TOOL: ["files", "web_fetch", "python_sandbox", "test_runner"],
+    }
+
+    def _run_llm(self, state: dict[str, Any], ctx: AgentRunContext | None, llm: AgentLLM, goal: str) -> dict[str, Any]:
+        prompt = f"Goal: {goal}"
+        if state.get("context"):
+            prompt += f"\n\nConversation context:\n{clip(str(state['context']), 2500)}"
+        data = complete_json(llm, prompt, system=_prompts.PLANNER_SYSTEM, max_tokens=900)
+        raw_steps = data.get("steps") if isinstance(data, dict) else data
+        if not isinstance(raw_steps, list) or not raw_steps:
+            raise LLMUnavailable("planner JSON had no steps")
+        steps: list[PlanStep] = []
+        for raw in raw_steps[:8]:
+            if not isinstance(raw, dict):
+                continue
+            desc = str(raw.get("description") or "").strip()
+            if len(desc) < 3:
+                continue
+            agent = self._LLM_AGENTS.get(str(raw.get("agent") or "").strip().lower(), AgentType.RESEARCH)
+            deps_idx: list[int] = []
+            for d in raw.get("depends_on") or []:
+                try:
+                    j = int(d)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= j < len(steps) and j not in deps_idx:
+                    deps_idx.append(j)
+            steps.append(
+                PlanStep(
+                    index=len(steps),
+                    description=desc[:500],
+                    assigned_agent=agent,
+                    dependencies=[steps[j].id for j in deps_idx],
+                    tool_hints=list(self._TOOL_HINTS.get(agent, [])),
+                    rag_query=desc[:200] if agent in (AgentType.RAG, AgentType.MEMORY, AgentType.RESEARCH) else None,
+                    status=TaskStatus.PENDING,
+                    confidence=0.7,
+                )
+            )
+        if not steps:
+            raise LLMUnavailable("planner produced no usable steps")
+        steps.append(
+            PlanStep(
+                index=len(steps),
+                description="Review the combined results against the goal; flag gaps or errors.",
+                assigned_agent=AgentType.REFLECTION,
+                dependencies=[st.id for st in steps],
+                tool_hints=[],
+                status=TaskStatus.PENDING,
+                confidence=0.85,
+            )
+        )
+        reasoning = str(data.get("reasoning") or "") if isinstance(data, dict) else ""
+        plan = ExecutionPlan(goal=goal, steps=steps, reasoning=reasoning or f"LLM decomposition into {len(steps)} steps.")
+        plan.metadata["planner_mode"] = "llm"
+        plan.metadata["model"] = getattr(llm, "model", "")
+        return self._finalize(state, ctx, goal, plan, self._tokenise(goal), False)
+
+    def _finalize(
+        self,
+        state: dict[str, Any],
+        ctx: AgentRunContext | None,
+        goal: str,
+        plan: ExecutionPlan,
+        tokens: list[str],
+        is_deterministic: bool,
+    ) -> dict[str, Any]:
+        """Feed the plan through the memory promotion bus and build the report."""
+        plan.metadata.setdefault("planner_mode", "heuristic")
+        steps = plan.steps
         required = sorted({s.assigned_agent.value for s in steps})
         memory_agent = state.get("memory_agent")
         if memory_agent is None:
@@ -931,6 +1292,13 @@ class PlannerAgent(Agent):
             step.status = TaskStatus.SUCCESS
             memory_agent.on_step_completed(step)
         promo_report = memory_agent.end_of_run()
+        if plan.metadata.get("planner_mode") == "llm":
+            # Promotion needs "completed" steps; the plan handed to the runtime
+            # must still read as not-yet-executed.
+            for step in plan.steps:
+                step.status = TaskStatus.PENDING
+                step.started_at = None
+                step.finished_at = None
         plan.metadata["promotion_report"] = {
             "tier_counts": promo_report.tier_counts,
             "provenance_tail_sha": promo_report.provenance_tail_sha,
@@ -1216,6 +1584,7 @@ class ToolReport(BaseModel):
     call_log: list[dict[str, Any]] = Field(default_factory=list)
     summary: str
     confidence: float = Field(ge=0.0, le=1.0)
+    mode: str = "heuristic"
 
 
 class ToolAgent(Agent):
@@ -1226,8 +1595,32 @@ class ToolAgent(Agent):
 
     required_capabilities = (Capability(CapabilityOp.TOOL_INVOKE, "*"),)
 
+    def _choose_calls(self, state: dict[str, Any], ctx: AgentRunContext, llm: AgentLLM) -> list[dict[str, Any]]:
+        import json as _json
+
+        manifest = [m for m in ctx.tools.manifest() if m.get("name") in {"files", "web_fetch", "python_sandbox", "test_runner"}]
+        prompt = (
+            f"Goal: {state.get('goal', '')}\nStep: {state.get('step_description', '')}\n"
+            f"Earlier results:\n{_prior_outputs(state, 2000)}\n\nTool manifest:\n{clip(_json.dumps(manifest), 3000)}"
+        )
+        data = complete_json(llm, prompt, system=_prompts.TOOL_SYSTEM, max_tokens=600)
+        raw = data.get("calls") if isinstance(data, dict) else data
+        names = set(ctx.tools.names)
+        calls = [c for c in (raw or []) if isinstance(c, dict) and c.get("name") in names][:4]
+        if not calls:
+            raise LLMUnavailable("tool agent chose no valid calls")
+        return calls
+
     def run(self, state: dict[str, Any], ctx: AgentRunContext) -> dict[str, Any]:
         calls: list[dict[str, Any]] = list(state.get("calls") or state.get("tool_calls") or [])
+        mode = "heuristic"
+        llm = _llm(ctx)
+        if not calls and llm is not None:
+            try:
+                calls = self._choose_calls(state, ctx, llm)
+                mode = "llm"
+            except LLMUnavailable as exc:
+                state = {**state, "llm_fallback_reason": str(exc)[:300]}
         if not calls:
             return _add_result_status(
                 state,
@@ -1301,6 +1694,7 @@ class ToolAgent(Agent):
                 call_log=call_log,
                 summary=summary,
                 confidence=confidence,
+                mode=mode,
             ),
         )
 
@@ -1330,6 +1724,7 @@ class JudgeReport(BaseModel):
     tie: bool = False
     summary: str
     confidence: float = Field(ge=0.0, le=1.0)
+    mode: str = "heuristic"
 
 
 class JudgeAgent(Agent):
@@ -1343,9 +1738,64 @@ class JudgeAgent(Agent):
         Capability(CapabilityOp.MEMORY_READ, "episodic"),
     )
 
+    def _run_llm(self, prompt: str, cands: list[tuple[str, str]], state: dict[str, Any], llm: AgentLLM) -> dict[str, Any]:
+        listing = "\n\n".join(f"[{cid}]\n{clip(text, 1500)}" for cid, text in cands)
+        data = complete_json(llm, f"Prompt: {prompt}\n\nCandidates:\n{listing}", system=_prompts.JUDGE_SYSTEM, max_tokens=700)
+        rows = data.get("ranking") if isinstance(data, dict) else data
+        known = {cid for cid, _ in cands}
+        ranked: list[RankedCandidate] = []
+        seen: set[str] = set()
+        for row in rows or []:
+            if not isinstance(row, dict) or str(row.get("id")) not in known or str(row.get("id")) in seen:
+                continue
+            cid = str(row["id"])
+            seen.add(cid)
+            try:
+                score = max(0.0, min(1.0, float(row.get("score", 0.5))))
+            except (TypeError, ValueError):
+                score = 0.5
+            ranked.append(
+                RankedCandidate(
+                    candidate_id=cid,
+                    rank=len(ranked) + 1,
+                    score=round(score, 3),
+                    strengths=[str(x)[:200] for x in row.get("strengths") or []][:5],
+                    weaknesses=[str(x)[:200] for x in row.get("weaknesses") or []][:5],
+                    rationale=str(row.get("rationale") or "")[:500],
+                )
+            )
+        if not ranked:
+            raise LLMUnavailable("judge returned no ranking")
+        for cid, _ in cands:
+            if cid not in seen:
+                ranked.append(RankedCandidate(candidate_id=cid, rank=len(ranked) + 1, score=0.0, rationale="not ranked by judge"))
+        tie = len(ranked) >= 2 and ranked[0].score == ranked[1].score
+        report = JudgeReport(
+            prompt=prompt,
+            candidates=ranked,
+            winner_id=ranked[0].candidate_id,
+            tie=tie,
+            summary=f"Judged {len(ranked)} candidate(s); winner {ranked[0].candidate_id} ({ranked[0].score:.2f}).",
+            confidence=0.65 if tie else 0.8,
+            mode="llm",
+        )
+        return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
+
     def run(self, state: dict[str, Any], ctx: AgentRunContext) -> dict[str, Any]:
         prompt = str(state.get("prompt") or state.get("query") or "").strip()
         raw_cands: Any = state.get("candidates") or state.get("answers")
+        llm = _llm(ctx)
+        if llm is not None and isinstance(raw_cands, list | tuple) and raw_cands:
+            cands = [
+                (str(c.get("id") or c.get("candidate_id") or f"cand_{i}"), str(c.get("text") or c.get("answer") or c.get("content") or ""))
+                if isinstance(c, dict)
+                else (f"cand_{i}", str(c))
+                for i, c in enumerate(raw_cands)
+            ]
+            try:
+                return self._run_llm(prompt, cands, state, llm)
+            except LLMUnavailable as exc:
+                state = {**state, "llm_fallback_reason": str(exc)[:300]}
         if not isinstance(raw_cands, list | tuple) or not raw_cands:
             return _add_result_status(
                 state,
@@ -1439,6 +1889,7 @@ class CriticReport(BaseModel):
     improvements: list[str] = Field(default_factory=list)
     summary: str
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    mode: str = "heuristic"
 
 
 class CriticAgent(Agent):
@@ -1455,6 +1906,34 @@ class CriticAgent(Agent):
 
     required_capabilities = (Capability(CapabilityOp.MEMORY_READ, "episodic"),)
 
+    _AXES = ("structure", "clarity", "citation_support", "completeness", "correctness")
+
+    def _run_llm(self, state: dict[str, Any], draft: str, llm: AgentLLM) -> dict[str, Any]:
+        goal = str(state.get("goal") or "")
+        data = complete_json(llm, f"Goal: {goal}\n\nDraft answer:\n{clip(draft, 7000)}", system=_prompts.CRITIC_SYSTEM, max_tokens=600)
+        scores_raw = data.get("scores") if isinstance(data, dict) else None
+        if not isinstance(scores_raw, dict):
+            raise LLMUnavailable("critic JSON had no scores")
+        dims: dict[str, float] = {}
+        for axis in self._AXES:
+            try:
+                dims[axis] = round(max(0.0, min(1.0, float(scores_raw.get(axis)))), 3)
+            except (TypeError, ValueError):
+                continue
+        if len(dims) < 3:
+            raise LLMUnavailable("critic scored too few axes")
+        overall = round(sum(dims.values()) / len(dims), 3)
+        report = CriticReport(
+            quality_scores=dims,
+            overall_quality=overall,
+            praise=[str(x)[:300] for x in data.get("praise") or []][:6],
+            improvements=[str(x)[:300] for x in data.get("improvements") or []][:6],
+            summary=f"Critiqued {len(draft)}-char draft on {len(dims)} axes. Overall = {overall:.2f}.",
+            confidence=0.8,
+            mode="llm",
+        )
+        return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
+
     def run(self, state: dict[str, Any], ctx: AgentRunContext) -> dict[str, Any]:
         draft = str(state.get("draft") or state.get("answer") or state.get("content") or "")
         if len(draft) < 10:
@@ -1466,6 +1945,12 @@ class CriticAgent(Agent):
                     confidence=0.0,
                 ),
             )
+        llm = _llm(ctx)
+        if llm is not None:
+            try:
+                return self._run_llm(state, draft, llm)
+            except LLMUnavailable as exc:
+                state = {**state, "llm_fallback_reason": str(exc)[:300]}
         tokens = PlannerAgent._tokenise(draft)
         unique_ratio = len(set(tokens)) / max(6, len(tokens))
         dims: dict[str, float] = {
