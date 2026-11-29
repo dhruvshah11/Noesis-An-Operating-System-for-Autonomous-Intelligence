@@ -509,6 +509,11 @@ def main(argv: list[str] | None = None) -> int:
 
     summary = {
         "harness": "bench_se50_batch",
+        # SE-50 has no reference tests: a "pass" is the system's own executor
+        # sign-off.  These numbers are a self-assessed sign-off rate, not
+        # functional correctness — use eval_codegen.py (HumanEval/MBPP) for that.
+        "metric_definition": "executor sign-off rate (self-assessed); not functional correctness",
+        "valid_as_functional_accuracy": False,
         "corpus": str(corpus_path),
         "mode": args.mode,
         "base_seed": args.seed,
@@ -536,7 +541,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         f"[bench_se50_batch] DONE: signoffs={summary['aggregates']['signoff_total']}/{len(rows)} "
-        f"pass@1={summary['aggregates']['pass_at_1']:.3f} csv={csv_path} summary={summary_path}"
+        f"self-assessed sign-off pass@1={summary['aggregates']['pass_at_1']:.3f} (not functional correctness) "
+        f"csv={csv_path} summary={summary_path}"
     )
 
     from noesis.benchmarks.stats import _wilson_ci

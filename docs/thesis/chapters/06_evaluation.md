@@ -3,8 +3,10 @@
 > **STATUS: UNVERIFIED — DO NOT SUBMIT THESE NUMBERS AS MEASURED.**
 > The result tables in this file were written before the evaluation harness existed and are not
 > reproduced by any run committed to this repository (see `final_documentation/README.md` and SRS Appendix F).
-> They will be replaced by numbers regenerated from `backend/scripts/run_w7_weekend.py` outputs
-> under `docs/eval/` once the corrected harness (tests actually executed) has been run.
+> Regenerate them with the functional-correctness harness described in `docs/eval/README.md`
+> (`backend/scripts/eval_codegen.py`: official HumanEval/MBPP tests executed, Wilson CIs, exact McNemar).
+> The grader itself is validated (reference solutions: HumanEval 164/164, MBPP 500/500); SE-50 numbers
+> are executor sign-off rates, not accuracy.
 
 > IEEE-style chapter · Five research questions RQ1–RQ5 · Benchmarks: HumanEval+, MBPP, Noesis-SE50
 > Statistical methodology: bootstrapped 95% CIs, McNemar matched-pair tests, Wilson score intervals

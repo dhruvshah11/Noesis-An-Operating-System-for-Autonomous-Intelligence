@@ -31,9 +31,8 @@ __pycache__/
 .mypy_cache/
 
 # --- Benchmark data (large CSV / JSON corpora not needed in image) ---
-benchmarks/
-**/benchmarks/**
-!noesis/
+# Root-level data only: the noesis/benchmarks package must stay in the image.
+/benchmarks/
 
 # --- Local databases / state (leaked if we COPY naively) -------------
 data/*.db
@@ -73,3 +72,5 @@ dist_rc2/
 docs/
 tests/
 scripts/
+!scripts/eval_codegen.py
+!scripts/eval_compare.py

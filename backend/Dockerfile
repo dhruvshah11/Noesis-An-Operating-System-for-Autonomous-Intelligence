@@ -24,8 +24,9 @@ COPY pyproject.toml uv.lock README.md ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-install-project --no-editable
 COPY noesis ./noesis
+# --reinstall-package: never reuse a cached wheel of the project itself.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-editable
+    uv sync --locked --no-editable --reinstall-package noesis
 
 # --- runtime -----------------------------------------------------------
 FROM python:3.12-slim-bookworm AS runtime
@@ -53,6 +54,9 @@ COPY --from=builder /opt/venv /opt/venv
 COPY alembic.ini ./alembic.ini
 COPY alembic ./alembic
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+# Functional-correctness evaluator (docs/eval/README.md): run it inside the container
+# so generated code never executes on the host.
+COPY scripts/eval_codegen.py scripts/eval_compare.py ./scripts/
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
     && mkdir -p /app/data /app/workspace /app/eval \
     && chown -R noesis:noesis /app

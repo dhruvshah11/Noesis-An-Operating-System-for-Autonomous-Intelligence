@@ -3,8 +3,10 @@
 > **STATUS: UNVERIFIED — DO NOT SUBMIT THESE NUMBERS AS MEASURED.**
 > The result tables in this file were written before the evaluation harness existed and are not
 > reproduced by any run committed to this repository (see `final_documentation/README.md` and SRS Appendix F).
-> They will be replaced by numbers regenerated from `backend/scripts/run_w7_weekend.py` outputs
-> under `docs/eval/` once the corrected harness (tests actually executed) has been run.
+> Regenerate them with the functional-correctness harness described in `docs/eval/README.md`
+> (`backend/scripts/eval_codegen.py`: official HumanEval/MBPP tests executed, Wilson CIs, exact McNemar).
+> The grader itself is validated (reference solutions: HumanEval 164/164, MBPP 500/500); SE-50 numbers
+> are executor sign-off rates, not accuracy.
 
 This chapter presents a comprehensive empirical evaluation of the Noesis Sanskrit-Engineered multi-agent software engineering system. The evaluation protocol is anchored in three established benchmark suites-the Noesis SE50 Sanskrit-Engineered corpus, the HumanEval 164 code-generation dataset, and the MBPP 500 Python problem set-complemented by a mandatory MAC C1 security audit that validates the system's Mandatory Access Control capability-routing guarantees. All experiments were conducted under a laptop-first configuration on commodity consumer hardware: an NVIDIA RTX 40xx-series GPU with 12 GB of VRAM, 32 GB of system DDR5 RAM, and a 13th-generation Intel Core i7 mobile processor. The primary evaluator and code-generation language model employed throughout this chapter is `qwen2.5-coder:7b-instruct-q4_K_M`, served locally via Ollama to ensure full reproducibility and alignment with the thesis's laptop-first deployment constraint. The selection of a 7-billion-parameter quantised model was deliberate: it establishes a realistic performance ceiling that mirrors the resource budget of an individual software engineer's portable workstation rather than the data-centre-scale GPU clusters typically reported in the literature. A fixed random seed of 42 is applied across all benchmark runs to guarantee deterministic replay of the pipeline stages where nondeterminism could otherwise obscure comparative inferences.
 
