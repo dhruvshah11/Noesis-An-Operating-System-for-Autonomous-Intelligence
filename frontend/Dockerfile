@@ -8,13 +8,17 @@
 # image works against any backend.
 # =====================================================================
 
-FROM node:20-alpine AS deps
+# deps + builder run on the build machine's own architecture: their output
+# (.next/standalone) is plain JavaScript with no native modules, so only the
+# small runner stage is per-platform.  Cross-building for Jetson then needs no
+# emulated `npm ci` / `next build`.
+FROM --platform=$BUILDPLATFORM node:20-alpine AS deps
 WORKDIR /app
 RUN apk add --no-cache libc6-compat
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --include=dev
 
-FROM node:20-alpine AS builder
+FROM --platform=$BUILDPLATFORM node:20-alpine AS builder
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1 NODE_ENV=production
 COPY --from=deps /app/node_modules ./node_modules

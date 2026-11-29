@@ -17,6 +17,7 @@ jobs:
   build:
     name: ${{ matrix.image }} (amd64 + arm64)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -37,6 +38,7 @@ jobs:
   compose:
     name: Compose stack smoke test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Validate compose files
