@@ -12,8 +12,9 @@ Usage::
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from noesis.api.auth import current_user
 from noesis.api.routes.health import router as health_router
 from noesis.api.routes.kernel import router as kernel_router
 from noesis.api.routes.v1_m3 import auth_router, observability_router
@@ -24,12 +25,15 @@ from noesis.api.routes.v1_runs import router as runs_router
 router = APIRouter(tags=["v1"])
 
 # Mount v1 endpoints here as they ship (M1 adds /chat /plans /runs etc.)
+# Public: health probes, auth, Prometheus metrics.  Everything that reads or
+# changes user data requires an authenticated user (see noesis.api.auth).
+_authed = [Depends(current_user)]
 router.include_router(health_router)
-router.include_router(kernel_router)
 router.include_router(auth_router)
-router.include_router(observability_router)
-router.include_router(m5_router)
-router.include_router(runs_router)
 router.include_router(metrics_router)
+router.include_router(observability_router)  # admin check inside the route
+router.include_router(kernel_router, dependencies=_authed)
+router.include_router(m5_router, dependencies=_authed)
+router.include_router(runs_router, dependencies=_authed)
 
 __all__ = ["router"]

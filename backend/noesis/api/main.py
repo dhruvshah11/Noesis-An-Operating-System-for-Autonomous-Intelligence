@@ -92,6 +92,15 @@ async def lifespan(app: FastAPI):
     # Initialise SQL (auto-create tables in dev)
     await init_database(create_tables=settings.app_env == "development")
 
+    # Accounts: env-configured admin (or the local user in AUTH_MODE=disabled).
+    from noesis.api.auth import bootstrap_admin
+    from noesis.core import ports as _auth_ports
+
+    try:
+        await bootstrap_admin(await container.get(_auth_ports.UserRepositoryPort))
+    except Exception as exc:
+        log.warning("app.admin_bootstrap_failed", error=str(exc))
+
     # Language model: probe per LLM_MODE and register on the kernel.
     from noesis.services import build_services_from_container
     from noesis.services.llm_setup import configure_llm

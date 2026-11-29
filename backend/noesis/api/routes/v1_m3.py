@@ -2,8 +2,10 @@
 M3 auth + observability routes.
 
 Auth endpoints:
-  * POST /v1/auth/login     — authenticate user_id + password → access + refresh JWTs
-  * GET  /v1/auth/me        — require bearer access token → JWTSubject + user profile
+  * GET  /v1/auth/status    — public: auth mode + whether registration is open
+  * POST /v1/auth/register  — create an account (first account becomes admin)
+  * POST /v1/auth/login     — email + password → access + refresh JWTs
+  * GET  /v1/auth/me        — the authenticated user's profile
   * POST /v1/auth/refresh   — present bearer refresh token → new access token
 
 Observability endpoints (M3 gate):
@@ -42,26 +44,10 @@ if TYPE_CHECKING:
 
 
 def get_jwt_service() -> JWTService:
-    """App-wide singleton-like getter (per-request is fine — stateless)."""
-    import hashlib
+    """JWT signer/verifier configured from settings (stateless)."""
+    from noesis.api.auth import jwt_service
 
-    from noesis.config import get_settings
-
-    s = get_settings()
-    raw_secret = s.secret_key.get_secret_value()
-    # JWTService enforces >= 32 chars — if the configured secret is shorter in
-    # dev/CI, stretch it deterministically via SHA-256 rather than raising at
-    # runtime.  Production operators still benefit from the strong validation
-    # when they supply a 32+ char secret (raw is passed through unchanged).
-    if len(raw_secret) < 32:
-        stretched = hashlib.sha256(raw_secret.encode("utf-8")).hexdigest()
-        secret = stretched[:32]
-    else:
-        secret = raw_secret
-    return JWTService(
-        secret=secret,
-        issuer=f"noesis:{s.app_env}",
-    )
+    return jwt_service()
 
 
 def get_hasher() -> PasswordHasher:
@@ -81,37 +67,11 @@ def get_rate_limiter() -> InMemoryRateLimiter:
     return _SHARED_RATE_LIMITER
 
 
-# Small in-memory "user directory" — sufficient for M3 alpha since the full
-# UserRepositoryPort (SQL) ships in M1.  For production, replace `lookup_user`
-# with a real DB call via the hexagonal UserRepositoryPort adapter.
-_LOCAL_USERS_LOCK = None  # placeholder
-
-
-def _lookup_user(user_id: str) -> tuple[str, tuple[str, ...]] | None:
-    """Return (hashed_password, roles) for a given user_id, or None."""
-    from noesis.config import get_settings
-
-    s = get_settings()
-    admin_id = getattr(s, "admin_user_id", None) or "admin"
-    admin_pw = getattr(s, "admin_password", None) or ""
-    hasher = PasswordHasher()
-    # Seed admin from env on first call; hasher ensures deterministic bcrypt/scrypt hash
-    if user_id == admin_id:
-        pw_hash = hasher.hash(admin_pw) if admin_pw else hasher.hash("change-me-please")
-        return (pw_hash, ("admin", "user"))
-    # Demo user: demo/demo12345 (password strength-validated in tests)
-    if user_id == "demo":
-        pw_hash = hasher.hash("Demo!12345678")
-        return (pw_hash, ("user",))
-    return None
-
-
 def _client_id(request: Request, authorization: str | None) -> str:
     # rate-limit key: request client IP + (optionally) user sub once authorised
     forwarded = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-    ip = forwarded or request.client.host if request.client else "unknown"
+    ip = forwarded or (request.client.host if request.client else "unknown")
     if authorization and authorization.lower().startswith("bearer "):
-        # hash user fingerprint so tokens don't leak into memory buckets
         return "user:" + authorization[-12:] + "@" + ip
     return "anon:" + ip
 
@@ -122,9 +82,23 @@ def _client_id(request: Request, authorization: str | None) -> str:
 
 
 class LoginRequest(BaseModel):
+    """``email`` is the login name; ``user_id`` is accepted as an alias."""
+
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
-    user_id: str = Field(min_length=2, max_length=128)
+    email: str | None = Field(default=None, min_length=3, max_length=255)
+    user_id: str | None = Field(default=None, min_length=2, max_length=255)
     password: str = Field(min_length=8, max_length=4096)
+
+    @property
+    def login(self) -> str:
+        return (self.email or self.user_id or "").strip().lower()
+
+
+class RegisterRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    email: str = Field(min_length=3, max_length=255, pattern=r"^[^@\s]+@[^@\s]+$")
+    password: str = Field(min_length=10, max_length=4096)
+    full_name: str | None = Field(default=None, max_length=255)
 
 
 class TokenPair(BaseModel):
@@ -132,61 +106,113 @@ class TokenPair(BaseModel):
     refresh_token: str
     token_type: str = "Bearer"
     expires_in_s: int
+    user: dict[str, Any] | None = None
 
 
 class MeResponse(BaseModel):
     sub: str
+    email: str
+    full_name: str | None = None
+    is_admin: bool = False
     roles: list[str]
-    jti: str
-    issued_at: str
-    expires_at: str
+    jti: str = ""
+    issued_at: str = ""
+    expires_at: str = ""
     token_use: str = "access"
 
 
 auth_router = APIRouter(tags=["auth"])
 
 
+def _user_public(user: Any) -> dict[str, Any]:
+    return {"id": str(user.id), "email": user.email, "full_name": user.full_name, "is_admin": bool(user.is_admin)}
+
+
+def _issue(jwt: JWTService, user: Any) -> TokenPair:
+    roles = ("admin", "user") if user.is_admin else ("user",)
+    return TokenPair(
+        access_token=jwt.sign(subject=str(user.id), kind="access", roles=roles),
+        refresh_token=jwt.sign(subject=str(user.id), kind="refresh", roles=roles),
+        expires_in_s=int(jwt.access_ttl.total_seconds()),
+        user=_user_public(user),
+    )
+
+
+async def _registration_open(repo: Any) -> tuple[bool, bool]:
+    from noesis.config import get_settings
+    from noesis.types import PageParams
+
+    page = await repo.list(PageParams(limit=2))
+    from noesis.api.auth import LOCAL_USER_ID
+
+    has_users = any(u.id != LOCAL_USER_ID for u in page.items)
+    return (not has_users) or bool(get_settings().allow_registration), has_users
+
+
+@auth_router.get("/auth/status")
+async def auth_status(request: Request) -> dict[str, Any]:
+    """Public: tells the UI whether to show sign-in, first-run setup, or nothing."""
+    from noesis.api.auth import user_repo
+    from noesis.config import get_settings
+
+    s = get_settings()
+    open_, has_users = await _registration_open(await user_repo(request))
+    return {"auth_mode": s.auth_mode, "registration_open": open_, "has_users": has_users}
+
+
+@auth_router.post("/auth/register", response_model=TokenPair, status_code=status.HTTP_201_CREATED)
+async def register(
+    request: Request,
+    payload: RegisterRequest,
+    jwt: JWTService = Depends(get_jwt_service),
+    hasher: PasswordHasher = Depends(get_hasher),
+    rate: InMemoryRateLimiter = Depends(get_rate_limiter),
+) -> TokenPair:
+    from noesis.api.auth import user_repo
+    from noesis.types import User
+
+    try:
+        rate.check(key=f"register:{_client_id(request, None)}", limit=10, window_s=300)
+    except RateLimitExceeded as exc:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail={"retry_after_s": exc.retry_after_s}) from exc
+    ok, reasons = InputSanitiser.validate_password_strength(payload.password)
+    if not ok:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"msg": "weak password", "reasons": reasons})
+    repo = await user_repo(request)
+    open_, has_users = await _registration_open(repo)
+    if not open_:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "registration is closed; ask an admin for an account")
+    email = payload.email.lower()
+    if await repo.get_by_email(email) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "an account with this email already exists")
+    user = await repo.create(User(email=email, full_name=payload.full_name, is_admin=not has_users, hashed_password=hasher.hash(payload.password)))
+    return _issue(jwt, user)
+
+
 @auth_router.post("/auth/login", response_model=TokenPair, status_code=status.HTTP_200_OK)
-def login(
+async def login(
     request: Request,
     payload: LoginRequest,
     jwt: JWTService = Depends(get_jwt_service),
     hasher: PasswordHasher = Depends(get_hasher),
     rate: InMemoryRateLimiter = Depends(get_rate_limiter),
-    sanitiser: InputSanitiser = Depends(get_sanitiser),
 ) -> TokenPair:
-    user_id = sanitiser.sanitize_plain(payload.user_id, max_len=128)
-    key = f"login:{_client_id(request, None)}:{user_id}"
+    from noesis.api.auth import user_repo
+
+    login_name = payload.login
+    key = f"login:{_client_id(request, None)}:{login_name}"
     try:
         rate.check(key=key, limit=5, window_s=60)
     except RateLimitExceeded as exc:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail={"retry_after_s": exc.retry_after_s},
-        ) from exc
-    record = _lookup_user(user_id)
-    if record is None:
-        # Avoid user enumeration: run a dummy verify so timing matches.
-        hasher.verify("bad-password", hasher.hash("dummy-verify-salt"))
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="invalid credentials",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    hashed, roles = record
-    if not hasher.verify(payload.password, hashed):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="invalid credentials",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    access = jwt.sign(subject=user_id, kind="access", roles=roles)
-    refresh = jwt.sign(subject=user_id, kind="refresh", roles=roles)
-    return TokenPair(
-        access_token=access,
-        refresh_token=refresh,
-        expires_in_s=int(jwt.access_ttl.total_seconds()),
-    )
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail={"retry_after_s": exc.retry_after_s}) from exc
+    repo = await user_repo(request)
+    user = await repo.get_by_email(login_name) if login_name else None
+    if user is None or not user.hashed_password or not user.is_active:
+        hasher.verify("bad-password", hasher.hash("dummy-verify-salt"))  # equalise timing
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid credentials", headers={"WWW-Authenticate": "Bearer"})
+    if not hasher.verify(payload.password, user.hashed_password):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid credentials", headers={"WWW-Authenticate": "Bearer"})
+    return _issue(jwt, user)
 
 
 def _bearer_token(authorization: str | None = Header(default=None)) -> str:
@@ -230,22 +256,33 @@ def require_auth(
 
 
 @auth_router.get("/auth/me", response_model=MeResponse)
-def me(subject: JWTSubject = Depends(require_auth())) -> MeResponse:
-    return MeResponse(
-        sub=subject.sub,
-        roles=list(subject.roles),
-        jti=subject.jti,
-        issued_at=subject.iat.isoformat().replace("+00:00", "Z"),
-        expires_at=subject.exp.isoformat().replace("+00:00", "Z"),
-    )
+async def me(request: Request, authorization: str | None = Header(default=None)) -> MeResponse:
+    from noesis.api.auth import current_user
+
+    user = await current_user(request, authorization)
+    out = MeResponse(sub=str(user.id), email=user.email, full_name=user.full_name, is_admin=user.is_admin, roles=list(user.roles))
+    if authorization and authorization.lower().startswith("bearer "):
+        try:
+            subject = get_jwt_service().decode(authorization.split(maxsplit=1)[1].strip())
+            out.jti = subject.jti
+            out.issued_at = subject.iat.isoformat().replace("+00:00", "Z")
+            out.expires_at = subject.exp.isoformat().replace("+00:00", "Z")
+        except JWTDecodeError:
+            pass
+    return out
 
 
 @auth_router.post("/auth/refresh", response_model=TokenPair)
-def refresh(
+async def refresh(
+    request: Request,
     raw_token: str = Depends(_bearer_token),
     jwt: JWTService = Depends(get_jwt_service),
     rate: InMemoryRateLimiter = Depends(get_rate_limiter),
 ) -> TokenPair:
+    from uuid import UUID
+
+    from noesis.api.auth import user_repo
+
     key = f"refresh:{raw_token[-10:]}"
     try:
         rate.check(key=key, limit=20, window_s=60)
@@ -253,13 +290,19 @@ def refresh(
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail={"retry_after_s": exc.retry_after_s}) from exc
     try:
         subject = jwt.decode(raw_token, expected_use="refresh")
-    except JWTDecodeError as exc:
+        user_id = UUID(subject.sub)
+    except (JWTDecodeError, ValueError) as exc:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
-    access = jwt.sign(subject=subject.sub, kind="access", roles=subject.roles, extra={"refresh_jti": subject.jti})
+    user = await (await user_repo(request)).get(user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="account not found or disabled")
+    roles = ("admin", "user") if user.is_admin else ("user",)
+    access = jwt.sign(subject=str(user.id), kind="access", roles=roles, extra={"refresh_jti": subject.jti})
     return TokenPair(
         access_token=access,
         refresh_token=raw_token,  # reuse refresh (keep same jti / expiry)
         expires_in_s=int(jwt.access_ttl.total_seconds()),
+        user=_user_public(user),
     )
 
 
@@ -350,11 +393,14 @@ observability_router = APIRouter(tags=["observability"])
 
 
 @observability_router.get("/observability/summary", response_model=ObservabilitySummary)
-def observability_summary(
+async def observability_summary(
+    request: Request,
     window_s: int = 600,
-    subject: JWTSubject = Depends(require_auth("access", require_any_role={"admin", "observability"})),
+    authorization: str | None = Header(default=None),
 ) -> ObservabilitySummary:
-    del subject
+    from noesis.api.auth import admin_user
+
+    await admin_user(request, authorization)
     now = time.monotonic()
     cutoff = now - max(1, window_s)
     with _METRICS.lock:

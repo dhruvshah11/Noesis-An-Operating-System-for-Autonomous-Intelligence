@@ -101,4 +101,22 @@ def test_client(test_settings: Settings) -> Iterator[TestClient]:
 
     app = create_app()
     with TestClient(app, raise_server_exceptions=False) as client:
+        # Every resource route requires a user: register the first (admin)
+        # account and send its token by default.
+        client.headers.update(auth_headers(client, "admin@example.com"))
         yield client
+
+
+TEST_PASSWORD = "Str0ng!Passw0rd-xyz"
+
+
+def auth_headers(client: TestClient, email: str, password: str = TEST_PASSWORD) -> dict[str, str]:
+    """Register (or log in) ``email`` and return an Authorization header."""
+    from noesis.api.routes import v1_m3
+
+    v1_m3._SHARED_RATE_LIMITER.reset()  # many test clients log in within a minute
+    r = client.post("/v1/auth/register", json={"email": email, "password": password})
+    if r.status_code not in (200, 201):
+        r = client.post("/v1/auth/login", json={"email": email, "password": password})
+    assert r.status_code in (200, 201), r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}

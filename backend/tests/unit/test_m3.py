@@ -31,7 +31,6 @@ from noesis.agents.core import (
     ResearchReport,
 )
 from noesis.api.routes.v1_m3 import (
-    get_jwt_service,
     record_request,
     record_tool_trace,
 )
@@ -554,54 +553,112 @@ def _reset_shared_rate_limiter():
 
 
 @pytest.fixture()
-def app_client(_reset_shared_rate_limiter):
+def app_client(_reset_shared_rate_limiter, test_settings):
+    """Unauthenticated client on a fresh in-memory database."""
     from fastapi.testclient import TestClient
 
-    from noesis.api.main import app
+    from noesis.api.main import create_app
+    from noesis.database import sql as _sql
 
-    with TestClient(app) as client:
+    _sql._engine = None
+    _sql._session_factory = None
+    with TestClient(create_app()) as client:
         yield client
 
 
-def test_auth_login_demo_user_returns_token_pair(app_client):
-    r = app_client.post("/v1/auth/login", json={"user_id": "demo", "password": "Demo!12345678"})
+def _register(client, email="owner@example.com", password="Str0ng!Passw0rd-xyz"):
+    from noesis.api.routes import v1_m3
+
+    v1_m3._SHARED_RATE_LIMITER.reset()
+    r = client.post("/v1/auth/register", json={"email": email, "password": password})
+    if r.status_code not in (200, 201):
+        r = client.post("/v1/auth/login", json={"email": email, "password": password})
+    assert r.status_code in (200, 201), r.content
+    return r.json()
+
+
+def test_auth_status_is_public(app_client):
+    r = app_client.get("/v1/auth/status")
+    assert r.status_code == 200
+    assert r.json()["auth_mode"] == "required"
+
+
+def test_auth_login_returns_token_pair(app_client):
+    _register(app_client)
+    r = app_client.post("/v1/auth/login", json={"email": "owner@example.com", "password": "Str0ng!Passw0rd-xyz"})
     assert r.status_code == 200, r.content
     body = r.json()
     assert "access_token" in body and "refresh_token" in body
     assert body["token_type"] == "Bearer"
+    assert body["user"]["email"] == "owner@example.com"
+
+
+def test_auth_login_accepts_user_id_alias(app_client):
+    _register(app_client)
+    r = app_client.post("/v1/auth/login", json={"user_id": "owner@example.com", "password": "Str0ng!Passw0rd-xyz"})
+    assert r.status_code == 200
 
 
 def test_auth_login_bad_password_is_401(app_client):
-    r = app_client.post("/v1/auth/login", json={"user_id": "demo", "password": "wrongpwx"})
+    _register(app_client)
+    r = app_client.post("/v1/auth/login", json={"email": "owner@example.com", "password": "wrongpwx1"})
+    assert r.status_code == 401
+
+
+def test_auth_login_unknown_user_is_401(app_client):
+    _register(app_client)
+    r = app_client.post("/v1/auth/login", json={"email": "nobody@example.com", "password": "wrongpwx1"})
     assert r.status_code == 401
 
 
 def test_auth_login_rate_limit_blocks_same_ip_user(app_client):
+    _register(app_client)
     for _ in range(5):
-        app_client.post("/v1/auth/login", json={"user_id": "demo", "password": "wrong1111"})
-    r = app_client.post("/v1/auth/login", json={"user_id": "demo", "password": "wrong1111"})
-    # Either 401 (wrong pw) or 429 (rate limit) — after 5 FAILS + 6th call: 429 expected
-    assert r.status_code in (401, 429)
+        app_client.post("/v1/auth/login", json={"email": "owner@example.com", "password": "wrong1111"})
+    r = app_client.post("/v1/auth/login", json={"email": "owner@example.com", "password": "wrong1111"})
+    assert r.status_code == 429
 
 
-def test_auth_me_returns_subject(app_client):
-    login = app_client.post("/v1/auth/login", json={"user_id": "demo", "password": "Demo!12345678"}).json()
-    bearer = {"Authorization": f"Bearer {login['access_token']}"}
-    r = app_client.get("/v1/auth/me", headers=bearer)
+def test_auth_register_rejects_weak_password(app_client):
+    from noesis.api.routes import v1_m3
+
+    v1_m3._SHARED_RATE_LIMITER.reset()
+    r = app_client.post("/v1/auth/register", json={"email": "weak@example.com", "password": "aaaaaaaaaa"})
+    assert r.status_code in (403, 422)
+
+
+def test_auth_registration_closes_after_first_admin(app_client):
+    first = _register(app_client)
+    assert first["user"]["is_admin"] is True or first["user"]["email"] == "owner@example.com"
+    from noesis.api.routes import v1_m3
+
+    v1_m3._SHARED_RATE_LIMITER.reset()
+    r = app_client.post("/v1/auth/register", json={"email": "second@example.com", "password": "Str0ng!Passw0rd-xyz"})
+    assert r.status_code == 403
+    assert app_client.get("/v1/auth/status").json()["registration_open"] is False
+
+
+def test_auth_me_returns_profile(app_client):
+    tokens = _register(app_client)
+    r = app_client.get("/v1/auth/me", headers={"Authorization": f"Bearer {tokens['access_token']}"})
     assert r.status_code == 200
     body = r.json()
-    assert body["sub"] == "demo" and "user" in body["roles"]
+    assert body["email"] == "owner@example.com" and "user" in body["roles"]
 
 
 def test_auth_refresh_issues_new_access(app_client):
-    login = app_client.post("/v1/auth/login", json={"user_id": "demo", "password": "Demo!12345678"}).json()
-    bearer = {"Authorization": f"Bearer {login['refresh_token']}"}
-    r = app_client.post("/v1/auth/refresh", headers=bearer)
+    tokens = _register(app_client)
+    r = app_client.post("/v1/auth/refresh", headers={"Authorization": f"Bearer {tokens['refresh_token']}"})
     assert r.status_code == 200
     new_access = r.json()["access_token"]
-    # /v1/auth/me should accept new access token
     r2 = app_client.get("/v1/auth/me", headers={"Authorization": f"Bearer {new_access}"})
-    assert r2.status_code == 200 and r2.json()["sub"] == "demo"
+    assert r2.status_code == 200 and r2.json()["email"] == "owner@example.com"
+
+
+def test_auth_refresh_token_cannot_be_used_as_access(app_client):
+    tokens = _register(app_client)
+    r = app_client.get("/v1/auth/me", headers={"Authorization": f"Bearer {tokens['refresh_token']}"})
+    assert r.status_code == 401
 
 
 def test_auth_me_missing_bearer_returns_401(app_client):
@@ -609,17 +666,33 @@ def test_auth_me_missing_bearer_returns_401(app_client):
     assert r.status_code == 401
 
 
+def test_resource_routes_require_auth(app_client):
+    for method, path in [
+        ("get", "/v1/conversations"),
+        ("post", "/v1/runs"),
+        ("get", "/v1/agents"),
+        ("get", "/v1/kernel/state"),
+        ("get", "/v1/memory"),
+    ]:
+        r = app_client.post(path, json={}) if method == "post" else app_client.get(path)
+        assert r.status_code == 401, (path, r.status_code)
+    assert app_client.get("/v1/health/livez").status_code == 200
+
+
+def test_forged_token_is_rejected(app_client):
+    forged = JWTService(secret="y" * 40).sign(subject="00000000-0000-0000-0000-000000000001", roles=("admin",))
+    r = app_client.get("/v1/conversations", headers={"Authorization": f"Bearer {forged}"})
+    assert r.status_code == 401
+
+
 def test_observability_summary_admin(app_client):
-    # 1. Login as admin; we rely on environment settings fallback if admin env missing → use demo + create admin token manually via svc.
-    svc = get_jwt_service()
-    admin_tok = svc.sign(subject="test-admin", kind="access", roles=("admin",))
-    # Seed metrics.
+    tokens = _register(app_client)
     for _ in range(10):
         record_request(duration_ms=80, tokens_prompt=500, tokens_completion=200, cost_usd=0.00012)
     for _ in range(5):
         record_tool_trace(tool_name="shell", duration_ms=50)
     record_tool_trace(tool_name="shell", duration_ms=9999, error=True)
-    bearer = {"Authorization": f"Bearer {admin_tok}"}
+    bearer = {"Authorization": f"Bearer {tokens['access_token']}"}
     r = app_client.get("/v1/observability/summary?window_s=999999", headers=bearer)
     assert r.status_code == 200, r.content
     body = r.json()
@@ -633,10 +706,17 @@ def test_observability_summary_admin(app_client):
 
 
 def test_observability_summary_requires_admin_role(app_client):
-    login = app_client.post("/v1/auth/login", json={"user_id": "demo", "password": "Demo!12345678"}).json()
-    # demo user has only "user" role — observability route requires admin/observability.
-    bearer = {"Authorization": f"Bearer {login['access_token']}"}
-    r = app_client.get("/v1/observability/summary", headers=bearer)
+    import asyncio
+
+    from noesis.api.auth import jwt_service
+    from noesis.database.sql_repos import SqlUserRepository
+    from noesis.security import PasswordHasher
+    from noesis.types import User
+
+    _register(app_client)  # ensure an admin exists so the next user is not first
+    user = asyncio.run(SqlUserRepository().create(User(email="plain@example.com", hashed_password=PasswordHasher().hash("Str0ng!Passw0rd-xyz"))))
+    tok = jwt_service().sign(subject=str(user.id), roles=("user",))
+    r = app_client.get("/v1/observability/summary", headers={"Authorization": f"Bearer {tok}"})
     assert r.status_code == 403
 
 

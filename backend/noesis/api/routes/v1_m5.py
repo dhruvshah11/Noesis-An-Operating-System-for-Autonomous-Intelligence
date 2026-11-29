@@ -50,6 +50,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
 
+from noesis.api.auth import get_user
 from noesis.api.deps import RequestID, ok_envelope
 from noesis.core import ports
 from noesis.services import build_services_from_container
@@ -187,6 +188,15 @@ def _enrich_conversation(conv: Conversation, messages: list[Message] | None = No
 # ===========================================================================
 
 
+async def owned_conversation(request: Request, conversation_id: UUID) -> Conversation:
+    """Load a conversation the caller may access, else 404 (no existence leak)."""
+    repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
+    conv = await repo.get(conversation_id)
+    if conv is None or not get_user(request).can_access(conv.user_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Conversation {conversation_id} not found")
+    return conv
+
+
 @router.get("/conversations", response_model=APIEnvelope)
 async def list_conversations(
     request: Request,
@@ -198,7 +208,7 @@ async def list_conversations(
 ):
     repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
     msg_repo: ports.MessageRepositoryPort = await get_msg_repo(request)
-    page: Page[Conversation] = await repo.list(params)
+    page: Page[Conversation] = await repo.list_for_user(get_user(request).id, params)
     items: list[ConversationEnriched] = []
     for conv in page.items:
         msgs_page: Page[Message] = await msg_repo.list_for_conversation(conv.id, PageParams(cursor="", limit=20))
@@ -240,7 +250,7 @@ async def create_conversation(
     now = datetime.now(UTC)
     conv = Conversation(
         id=uuid4(),
-        user_id=body.user_id,
+        user_id=str(get_user(request).id),
         title=body.title,
         messages=[],
         created_at=now,
@@ -269,10 +279,7 @@ async def get_conversation(
     include_messages: bool = Query(default=True),
     limit_messages: int = Query(default=50, ge=1, le=500),
 ):
-    repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
-    conv = await repo.get(conversation_id)
-    if conv is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Conversation {conversation_id} not found")
+    conv = await owned_conversation(request, conversation_id)
     msg_repo: ports.MessageRepositoryPort = await get_msg_repo(request)
     msgs = None
     if include_messages:
@@ -300,9 +307,7 @@ async def patch_conversation(
     body: ConversationPatchReq,
 ):
     repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
-    conv = await repo.get(conversation_id)
-    if conv is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Conversation {conversation_id} not found")
+    conv = await owned_conversation(request, conversation_id)
     if body.title is not None:
         conv.title = body.title
     if body.status is not None:
@@ -326,6 +331,7 @@ async def delete_conversation(
     conversation_id: UUID,
 ):
     repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
+    await owned_conversation(request, conversation_id)
     ok = await repo.delete(conversation_id)
     if not ok:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Conversation {conversation_id} not found")
@@ -339,6 +345,7 @@ async def list_messages(
     conversation_id: UUID,
     params: PageParams = Depends(_page_cursor_params),
 ):
+    await owned_conversation(request, conversation_id)
     repo: ports.MessageRepositoryPort = await get_msg_repo(request)
     page = await repo.list_for_conversation(conversation_id, params)
     data = [m.model_dump(mode="json") for m in page.items]
@@ -363,9 +370,7 @@ async def append_message(
     body: MessageCreateReq,
 ):
     conv_repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
-    conv = await conv_repo.get(conversation_id)
-    if conv is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Conversation {conversation_id} not found")
+    conv = await owned_conversation(request, conversation_id)
     msg_repo: ports.MessageRepositoryPort = await get_msg_repo(request)
     msg = Message(
         id=uuid4(),
@@ -552,7 +557,9 @@ async def execute_plan(request: Request, req_id: RequestID, body: ExecuteReq):
     """
     _planner_svc, agent_svc = await get_services(request)
     plan = ExecutionPlan.model_validate(body.plan)
-    outcome = await agent_svc.execute(plan, conversation_id=body.conversation_id, user_id=body.user_id)
+    if body.conversation_id is not None:
+        await owned_conversation(request, body.conversation_id)
+    outcome = await agent_svc.execute(plan, conversation_id=body.conversation_id, user_id=str(get_user(request).id))
     return ok_envelope(outcome.to_dict(), request_id=req_id)
 
 
@@ -568,6 +575,9 @@ async def list_executions(
         page = await repo.list_for_run(run_id, params)
     except Exception:
         page = Page(items=[], total=0, next_cursor=None, has_more=False)
+    user = get_user(request)
+    if page.items and not user.can_access((page.items[0].metadata or {}).get("user_id")):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Run {run_id} not found")
     data = [te.model_dump(mode="json") for te in page.items]
     return ok_envelope(
         data,

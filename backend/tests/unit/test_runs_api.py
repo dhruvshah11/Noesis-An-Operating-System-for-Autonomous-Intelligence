@@ -104,3 +104,28 @@ def test_run_files_endpoint_is_confined_to_workspace(test_client: TestClient) ->
 def test_unknown_run_is_404(test_client: TestClient) -> None:
     assert test_client.get("/v1/runs/00000000-0000-0000-0000-000000000000").status_code == 404
     assert test_client.get("/v1/runs/00000000-0000-0000-0000-000000000000/events").status_code == 404
+
+
+def test_users_cannot_see_each_others_data(test_client: TestClient, monkeypatch: Any) -> None:
+    from noesis.config import get_settings
+    from tests.conftest import auth_headers
+
+    monkeypatch.setenv("ALLOW_REGISTRATION", "true")
+    get_settings.cache_clear()
+    bob = auth_headers(test_client, "bob@example.com")
+
+    conv = _data(test_client.post("/v1/conversations", json={"title": "alice private"}))
+    run_id = _data(test_client.post("/v1/runs", json={"goal": "Research alice's private topic"}))["run_id"]
+    _wait(test_client, run_id)
+
+    assert test_client.get(f"/v1/conversations/{conv['id']}", headers=bob).status_code == 404
+    assert test_client.post(f"/v1/conversations/{conv['id']}/chat", json={"content": "hijack this thread"}, headers=bob).status_code == 404
+    assert test_client.delete(f"/v1/conversations/{conv['id']}", headers=bob).status_code == 404
+    assert all(c["id"] != conv["id"] for c in _data(test_client.get("/v1/conversations", headers=bob)))
+    assert test_client.get(f"/v1/runs/{run_id}", headers=bob).status_code == 404
+    assert test_client.get(f"/v1/runs/{run_id}/events", headers=bob).status_code == 404
+    assert test_client.get(f"/v1/runs/{run_id}/executions", headers=bob).status_code == 404
+    assert all(r["run_id"] != run_id for r in _data(test_client.get("/v1/runs", headers=bob)))
+    # The owner still sees everything.
+    assert test_client.get(f"/v1/conversations/{conv['id']}").status_code == 200
+    assert test_client.get(f"/v1/runs/{run_id}").status_code == 200

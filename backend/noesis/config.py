@@ -107,6 +107,14 @@ class SecuritySettings(BaseSettings):
     jwt_expire_minutes: Annotated[int, Field(ge=1, le=525_600)] = 1440  # 24h
     rate_limit_per_minute: Annotated[int, Field(ge=1, le=10_000)] = 60
     claim_suites_hmac_secret: SecretStr = SecretStr("dev-only-insecure-secret-change-in-prod")
+    # required: every /v1 resource route needs a bearer token.
+    # disabled: single-user mode for a trusted local machine (never expose it).
+    auth_mode: Literal["required", "disabled"] = "required"
+    # Self-registration after the first (admin) account.
+    allow_registration: bool = False
+    # Optional unattended admin bootstrap (e.g. a Jetson appliance).
+    admin_email: str | None = None
+    admin_password: SecretStr | None = None
 
 
 class ProviderCredentials(BaseSettings):

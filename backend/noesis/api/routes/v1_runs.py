@@ -48,9 +48,19 @@ async def _container(request: Request):
     return await _get_container(request)
 
 
-def _subject(request: Request) -> str | None:
-    sub = getattr(request.state, "user", None)
-    return getattr(sub, "sub", None)
+def _subject(request: Request) -> str:
+    from noesis.api.auth import get_user
+
+    return str(get_user(request).id)
+
+
+def _owned_record(request: Request, run_id: UUID) -> Any:
+    from noesis.api.auth import get_user
+
+    record = _manager(request).get(run_id)
+    if record is not None and not get_user(request).can_access(record.user_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Run {run_id} not found")
+    return record
 
 
 # ---------------------------------------------------------------------------
@@ -69,6 +79,10 @@ class RunStartReq(BaseModel):
 @router.post("/runs", response_model=APIEnvelope, status_code=status.HTTP_202_ACCEPTED)
 async def start_run(request: Request, req_id: RequestID, body: RunStartReq):
     mgr = _manager(request)
+    if body.conversation_id is not None:
+        from noesis.api.routes.v1_m5 import owned_conversation
+
+        await owned_conversation(request, body.conversation_id)
     record = await mgr.start(body.goal, conversation_id=body.conversation_id, user_id=_subject(request), seed=body.seed)
     return ok_envelope(record.summary(), request_id=req_id, meta={"llm": mgr.llm_enabled})
 
@@ -80,8 +94,11 @@ async def list_runs(
     limit: int = Query(default=50, ge=1, le=200),
     conversation_id: UUID | None = Query(default=None),
 ):
+    from noesis.api.auth import get_user
+
     mgr = _manager(request)
-    rows = mgr.list(limit=limit, conversation_id=conversation_id)
+    user = get_user(request)
+    rows = mgr.list(limit=limit, conversation_id=conversation_id, user_id=None if user.is_admin else str(user.id))
     return ok_envelope([r.summary() for r in rows], request_id=req_id, meta={"active": len(mgr.active())})
 
 
@@ -113,6 +130,10 @@ async def _archived_run(request: Request, run_id: UUID) -> dict[str, Any] | None
         for i, t in enumerate(items)
     ]
     first = items[0]
+    from noesis.api.auth import get_user
+
+    if not get_user(request).can_access((first.metadata or {}).get("user_id")):
+        return None
     return {
         "run_id": str(run_id),
         "goal": (first.metadata or {}).get("goal") or first.description,
@@ -130,7 +151,7 @@ async def _archived_run(request: Request, run_id: UUID) -> dict[str, Any] | None
 
 @router.get("/runs/{run_id}", response_model=APIEnvelope)
 async def get_run(request: Request, req_id: RequestID, run_id: UUID):
-    record = _manager(request).get(run_id)
+    record = _owned_record(request, run_id)
     if record is not None:
         return ok_envelope(record.detail(), request_id=req_id)
     archived = await _archived_run(request, run_id)
@@ -142,7 +163,7 @@ async def get_run(request: Request, req_id: RequestID, run_id: UUID):
 @router.get("/runs/{run_id}/events")
 async def run_events(request: Request, run_id: UUID):
     mgr = _manager(request)
-    if mgr.get(run_id) is None:
+    if _owned_record(request, run_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Run {run_id} not found")
 
     async def stream():
@@ -176,6 +197,8 @@ async def run_events(request: Request, run_id: UUID):
 
 @router.post("/runs/{run_id}/cancel", response_model=APIEnvelope)
 async def cancel_run(request: Request, req_id: RequestID, run_id: UUID):
+    if _owned_record(request, run_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Run {run_id} not found")
     ok = await _manager(request).cancel(run_id)
     if not ok:
         raise HTTPException(status.HTTP_409_CONFLICT, "Run is not active")
@@ -184,7 +207,9 @@ async def cancel_run(request: Request, req_id: RequestID, run_id: UUID):
 
 def _workspace_of(request: Request, run_id: UUID) -> Path:
     mgr = _manager(request)
-    record = mgr.get(run_id)
+    record = _owned_record(request, run_id)
+    if record is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Run {run_id} not found")
     if record is not None and record.outcome and record.outcome.get("workspace"):
         return Path(record.outcome["workspace"])
     key = str(record.conversation_id) if record is not None and record.conversation_id else run_id.hex
@@ -235,12 +260,12 @@ class ChatReq(BaseModel):
 
 @router.post("/conversations/{conversation_id}/chat", response_model=APIEnvelope, status_code=status.HTTP_202_ACCEPTED)
 async def chat(request: Request, req_id: RequestID, conversation_id: UUID, body: ChatReq):
+    from noesis.api.routes.v1_m5 import owned_conversation
+
     container = await _container(request)
     conv_repo: ports.ConversationRepositoryPort = await container.get(ports.ConversationRepositoryPort)
     msg_repo: ports.MessageRepositoryPort = await container.get(ports.MessageRepositoryPort)
-    conv = await conv_repo.get(conversation_id)
-    if conv is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Conversation {conversation_id} not found")
+    conv = await owned_conversation(request, conversation_id)
     mgr = _manager(request)
     busy = [r for r in mgr.active() if r.conversation_id == conversation_id]
     if busy:
@@ -273,7 +298,11 @@ async def llm_status(request: Request, req_id: RequestID):
 
 @router.post("/llm/probe", response_model=APIEnvelope)
 async def llm_probe(request: Request, req_id: RequestID):
+    from noesis.api.auth import get_user
     from noesis.config import get_settings
+
+    if not get_user(request).is_admin:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "admin role required")
     from noesis.services.llm_setup import configure_llm
 
     kernel = getattr(request.app.state, "kernel", None)
