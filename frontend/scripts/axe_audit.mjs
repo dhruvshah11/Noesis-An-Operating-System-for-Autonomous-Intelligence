@@ -392,27 +392,30 @@ async function jsdomAudit() {
 
   const { window } = dom;
 
-  // Install jsdom globals onto the Node.js global scope.
-  global.window = window;
-  global.document = window.document;
-  global.navigator = window.navigator;
-  global.Node = window.Node;
-  global.Element = window.Element;
-  global.HTMLElement = window.HTMLElement;
-  global.HTMLDivElement = window.HTMLDivElement;
-  global.HTMLSpanElement = window.HTMLSpanElement;
-  global.HTMLAnchorElement = window.HTMLAnchorElement;
-  global.HTMLButtonElement = window.HTMLButtonElement;
-  global.HTMLInputElement = window.HTMLInputElement;
-  global.HTMLSelectElement = window.HTMLSelectElement;
-  global.HTMLLabelElement = window.HTMLLabelElement;
-  global.HTMLTableElement = window.HTMLTableElement;
-  global.NodeList = window.NodeList;
-  global.HTMLCollection = window.HTMLCollection;
-  global.MutationObserver = window.MutationObserver;
-  global.getComputedStyle = window.getComputedStyle;
-  global.requestAnimationFrame = window.requestAnimationFrame ?? ((cb) => setTimeout(cb, 16));
-  global.cancelAnimationFrame = window.cancelAnimationFrame ?? ((id) => clearTimeout(id));
+  // Install jsdom globals onto the Node.js global scope.  defineProperty, not
+  // assignment: Node 21+ ships a getter-only global `navigator`.
+  const installGlobal = (name, value) =>
+    Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+  installGlobal("window", window);
+  installGlobal("document", window.document);
+  installGlobal("navigator", window.navigator);
+  installGlobal("Node", window.Node);
+  installGlobal("Element", window.Element);
+  installGlobal("HTMLElement", window.HTMLElement);
+  installGlobal("HTMLDivElement", window.HTMLDivElement);
+  installGlobal("HTMLSpanElement", window.HTMLSpanElement);
+  installGlobal("HTMLAnchorElement", window.HTMLAnchorElement);
+  installGlobal("HTMLButtonElement", window.HTMLButtonElement);
+  installGlobal("HTMLInputElement", window.HTMLInputElement);
+  installGlobal("HTMLSelectElement", window.HTMLSelectElement);
+  installGlobal("HTMLLabelElement", window.HTMLLabelElement);
+  installGlobal("HTMLTableElement", window.HTMLTableElement);
+  installGlobal("NodeList", window.NodeList);
+  installGlobal("HTMLCollection", window.HTMLCollection);
+  installGlobal("MutationObserver", window.MutationObserver);
+  installGlobal("getComputedStyle", window.getComputedStyle);
+  installGlobal("requestAnimationFrame", window.requestAnimationFrame ?? ((cb) => setTimeout(cb, 16)));
+  installGlobal("cancelAnimationFrame", window.cancelAnimationFrame ?? ((id) => clearTimeout(id)));
 
   // NOW import axe-core — after globals are in place.
   const axeCore = await import("axe-core");
