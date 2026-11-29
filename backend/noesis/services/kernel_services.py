@@ -40,7 +40,7 @@ from noesis.agents.core import (
     PlannerAgent,
     PlannerReport,
 )
-from noesis.agents.llm import KernelLLM, KernelToolGateway, LLMUnavailable, clip
+from noesis.agents.llm import KernelLLM, KernelSyscalls, KernelToolGateway, LLMUnavailable, clip
 from noesis.agents.prompts import SYNTHESIS_SYSTEM
 from noesis.kernel.capabilities import (
     Capability,
@@ -460,6 +460,7 @@ class AgentSvc:
         llm: AgentLLM | None = None,
         tools: Any = None,
         token: CapabilityToken | None = None,
+        syscalls: KernelSyscalls | None = None,
     ) -> StepRunResult:
         started = time.perf_counter()
         agent = _agent_for(step)
@@ -472,6 +473,7 @@ class AgentSvc:
             request_id=run_id.hex,
             workspace_id=str(conversation_id) if conversation_id else None,
             llm=llm,
+            syscalls=syscalls,
         )
         state = self._state_for(plan, step, run_id, conversation_id, prior_results, has_llm=llm is not None)
         status = TaskStatus.RUNNING
@@ -701,9 +703,11 @@ class AgentSvc:
             caps = self._required_caps(step)
             handle = self._spawn(step.assigned_agent.value, step.id.hex[:8], run_id, caps, conversation_id)
             tools: Any = registry
+            syscalls: KernelSyscalls | None = None
             if handle is not None and self._kernel is not None:
-                self._kernel.bind_tools(handle, registry)
+                self._kernel.bind_context(handle, tools=registry, user_id=user_id)
                 tools = KernelToolGateway(registry=registry, kernel=self._kernel, handle=handle, loop=loop)
+                syscalls = KernelSyscalls(kernel=self._kernel, handle=handle, loop=loop)
             llm = self._llm_for(step.assigned_agent, handle, loop)
             await self._emit(
                 on_event,
@@ -726,6 +730,7 @@ class AgentSvc:
                     prior_results=results,
                     llm=llm,
                     tools=tools,
+                    syscalls=syscalls,
                 )
             finally:
                 if handle is not None and self._kernel is not None:
@@ -779,8 +784,29 @@ class AgentSvc:
             )
             with contextlib.suppress(Exception):
                 await self._msg_repo.create(msg)
+        await self._remember(outcome, user_id)
         await self._emit(on_event, {"type": "run_finished", "run_id": str(run_id), "outcome": outcome.to_dict()})
         return outcome
+
+    async def _remember(self, outcome: RunOutcome, user_id: str | None) -> None:
+        """Keep an episodic memory of every finished run for later recall."""
+        kb = self._kernel._services.get("knowledge") if self._kernel is not None else None
+        if kb is None or not user_id:
+            return
+        content = f"Goal: {outcome.plan.goal}\nOutcome ({outcome.status}): {clip(outcome.final_answer, 1200)}"
+        if outcome.files:
+            content += f"\nFiles: {', '.join(outcome.files[:20])}"
+        try:
+            await kb.store_memory(
+                user_id=user_id,
+                content=content,
+                memory_type="episodic",
+                importance=0.7 if outcome.status == "succeeded" else 0.4,
+                summary=f"{outcome.status}: {outcome.plan.goal[:180]}",
+                metadata={"run_id": str(outcome.run_id), "source": "run"},
+            )
+        except Exception as exc:
+            log.warning("runtime.remember_failed", error=str(exc)[:200])
 
     async def run_plan_async(
         self,

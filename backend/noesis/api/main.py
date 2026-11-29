@@ -103,9 +103,13 @@ async def lifespan(app: FastAPI):
 
     # Language model: probe per LLM_MODE and register on the kernel.
     from noesis.services import build_services_from_container
+    from noesis.services.knowledge import KnowledgeService
     from noesis.services.llm_setup import configure_llm
     from noesis.services.runs import RunManager
 
+    knowledge = KnowledgeService()
+    kernel._services["knowledge"] = knowledge
+    app.state.knowledge = knowledge
     app.state.llm_status = await configure_llm(kernel, settings)
     planner_svc, agent_svc = await build_services_from_container(container)
     app.state.services = (planner_svc, agent_svc)

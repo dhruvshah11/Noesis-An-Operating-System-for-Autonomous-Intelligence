@@ -233,6 +233,19 @@ class RunManager:
             return None
         return "\n".join(f"{m.role}: {(m.content or '')[:600]}" for m in turns)
 
+    async def _recall(self, record: RunRecord) -> str | None:
+        kernel = getattr(self._agents, "_kernel", None)
+        kb = kernel._services.get("knowledge") if kernel is not None else None
+        if kb is None or not record.user_id:
+            return None
+        try:
+            hits = await kb.search_memory(user_id=record.user_id, query=record.goal, k=3)
+        except Exception:
+            return None
+        if not hits:
+            return None
+        return "Relevant memories:\n" + "\n".join(f"- {str(h.get('summary') or h.get('content'))[:300]}" for h in hits)
+
     async def _set_conversation_status(self, conversation_id: UUID | None, status: ConversationStatus, preview: str | None = None) -> None:
         if conversation_id is None or self._conv_repo is None:
             return
@@ -258,6 +271,9 @@ class RunManager:
                 await self._publish(record, {"type": "planning", "run_id": str(record.run_id)})
                 await self._set_conversation_status(record.conversation_id, ConversationStatus.ACTIVE)
                 context = await self._conversation_context(record.conversation_id)
+                recalled = await self._recall(record)
+                if recalled:
+                    context = f"{context}\n\n{recalled}" if context else recalled
                 report = await self._planner.plan_async(record.goal, seed=seed, conversation_id=record.conversation_id, context=context)
                 outcome = await asyncio.wait_for(
                     self._agents.execute(

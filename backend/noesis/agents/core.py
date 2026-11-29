@@ -45,7 +45,7 @@ from noesis.types import (
 )
 
 if TYPE_CHECKING:
-    from noesis.agents.llm import AgentLLM
+    from noesis.agents.llm import AgentLLM, KernelSyscalls
 
 # ---------------------------------------------------------------------------
 # Shared domain models
@@ -142,6 +142,8 @@ class AgentRunContext:
     workspace_id: str | None = None
     llm: AgentLLM | None = None
     """Model access for this step; ``None`` means use deterministic heuristics."""
+    syscalls: KernelSyscalls | None = None
+    """Knowledge-base / memory syscalls (``None`` outside a kernel-run step)."""
 
 
 class Agent(ABC):
@@ -1420,10 +1422,47 @@ class MemoryAgent(Agent):
         """
         return self.promotion_controller.run_all_promotions(passes=3)
 
+    def _run_kb(self, state: dict[str, Any], ctx: AgentRunContext, op: str, query: str) -> dict[str, Any]:
+        assert ctx.syscalls is not None
+        if op == "store":
+            prior = _prior_outputs(state, 1800)
+            content = f"Goal: {state.get('goal', '')}\n{prior}".strip() if prior else str(state.get("step_description") or query)
+            mem = ctx.syscalls.memory_store(content, memory_type="semantic", importance=0.6)
+            report = MemoryReport(
+                operation="store", items_processed=1, keys=[mem.get("id", "")], summary=f"Stored memory: {clip(content, 240)}", confidence=0.9
+            )
+            return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
+        hits = ctx.syscalls.memory_search(query, k=5)
+        if not hits:
+            report = MemoryReport(operation="recall", items_processed=0, summary=f"No stored memory matches {query[:80]!r}.", confidence=0.4)
+            return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
+        lines = [f"- ({h.get('memory_type')}, score {h.get('score')}) {clip(str(h.get('content') or ''), 300)}" for h in hits]
+        summary = "Relevant memories:\n" + "\n".join(lines)
+        llm = _llm(ctx)
+        if llm is not None:
+            try:
+                summary = (
+                    llm.complete(
+                        f"Goal: {state.get('goal', '')}\n\nMemories:\n" + "\n".join(lines),
+                        system="Summarise which of these remembered facts matter for the goal, in 2-5 bullet points. Do not invent facts.",
+                        max_tokens=400,
+                    ).content.strip()
+                    or summary
+                )
+            except LLMUnavailable:
+                pass
+        report = MemoryReport(operation="recall", items_processed=len(hits), keys=[h.get("id", "") for h in hits], summary=summary, confidence=0.8)
+        return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
+
     def run(self, state: dict[str, Any], ctx: AgentRunContext) -> dict[str, Any]:
         goal = str(state.get("query") or state.get("goal") or "")
         explicit_op: str | None = state.get("operation")  # type: ignore[assignment]
-        op = self._detect_op(goal, explicit_op)
+        op = self._detect_op(str(state.get("step_description") or goal), explicit_op)
+        if goal and op in {"recall", "store"} and ctx is not None and ctx.syscalls is not None:
+            try:
+                return self._run_kb(state, ctx, op, goal)
+            except (LLMUnavailable, PermissionDenied) as exc:
+                state = {**state, "llm_fallback_reason": str(exc)[:300]}
         keys: list[str] = list(state.get("keys") or [])
         if not goal and not keys:
             report = MemoryReport(
@@ -1530,11 +1569,74 @@ class RAGAgent(Agent):
             hybrid={"bm25": round(score * 0.7, 3), "dense": round(score * 0.9, 3)},
         )
 
+    def _run_kb(self, state: dict[str, Any], ctx: AgentRunContext, query: str, k: int) -> dict[str, Any]:
+        assert ctx.syscalls is not None
+        hits = ctx.syscalls.rag_search(query, k)
+        if not hits:
+            report = RAGReport(
+                query=query,
+                k=k,
+                chunks=[],
+                summary="No uploaded document matched this query. Upload documents on the Documents page, then ask again.",
+                confidence=0.1,
+            )
+            return _add_result_status(state, status=TaskStatus.AWAITING_INPUT, report=report)
+        chunks = [
+            RetrievedChunk(
+                chunk_id=h["chunk_id"],
+                source_id=f"{h.get('document_title') or h.get('document_id')}#{h.get('chunk_index', 0)}",
+                text=h["text"],
+                score=max(0.0, min(1.0, float(h.get("score") or 0.0))),
+                hybrid={k2: float(h[k2]) for k2 in ("bm25_rank", "vector_rank") if h.get(k2) is not None},
+            )
+            for h in hits
+        ]
+        sources = sorted({str(h.get("document_title") or h.get("document_id")) for h in hits})
+        llm = _llm(ctx)
+        mode = "retrieval"
+        summary = ""
+        if llm is not None:
+            passages = "\n\n".join(f"[{i + 1}] ({c.source_id})\n{clip(c.text, 1500)}" for i, c in enumerate(chunks))
+            prompt = f"Goal: {state.get('goal', '')}\nQuestion: {query}\n\nPassages from the user's documents:\n{passages}"
+            system = (
+                "Answer the question using ONLY the passages. Cite passages inline as [1], [2]. "
+                "If the passages do not contain the answer, say so plainly."
+            )
+            try:
+                summary = llm.complete(prompt, system=system, max_tokens=900).content.strip()
+                mode = "llm"
+            except LLMUnavailable as exc:
+                state = {**state, "llm_fallback_reason": str(exc)[:300]}
+        if not summary:
+            summary = "Most relevant passages:\n" + "\n".join(
+                f"[{i + 1}] {clip(c.text.strip(), 300)} ({c.source_id})" for i, c in enumerate(chunks[:3])
+            )
+        report = RAGReport(
+            query=query,
+            k=k,
+            chunks=chunks,
+            summary=summary,
+            cited_sources=sources,
+            confidence=round(min(0.95, 0.5 + 0.4 * chunks[0].score), 3),
+        )
+        out = _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
+        out["report"]["mode"] = mode
+        return out
+
     def run(self, state: dict[str, Any], ctx: AgentRunContext) -> dict[str, Any]:
         query = str(state.get("query") or state.get("rag_query") or "").strip()
         k = int(state.get("k") or 5)
         if k <= 0:
             k = 5
+        if query and ctx is not None and ctx.syscalls is not None:
+            try:
+                return self._run_kb(state, ctx, query, k)
+            except (LLMUnavailable, PermissionDenied) as exc:
+                return _add_result_status(
+                    {**state, "llm_fallback_reason": str(exc)[:300]},
+                    status=TaskStatus.FAILED,
+                    report=RAGReport(query=query, k=k, chunks=[], summary=f"Retrieval failed: {exc}", confidence=0.0),
+                )
         if not query:
             return _add_result_status(
                 state,

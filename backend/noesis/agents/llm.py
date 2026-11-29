@@ -260,6 +260,45 @@ class KernelToolGateway:
         return uuid4()
 
 
+class KernelSyscalls:
+    """Synchronous access to knowledge/memory syscalls for one agent step."""
+
+    def __init__(self, *, kernel: Kernel, handle: AgentHandle, loop: asyncio.AbstractEventLoop) -> None:
+        self._kernel = kernel
+        self._handle = handle
+        self._loop = loop
+
+    def _call(self, call: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        res = _run_on_loop(self._loop, self._kernel.syscall(self._handle, call, payload), DEFAULT_CALL_TIMEOUT_S)
+        if res.denied:
+            raise PermissionDenied(token_id=self._kernel_token(), op=CapabilityOp.ADMIN, target=str(call), details=res.error or "denied")
+        if not res.success:
+            raise LLMUnavailable(res.error or f"{call} failed")
+        return res.payload or {}
+
+    @staticmethod
+    def _kernel_token() -> Any:
+        from uuid import uuid4
+
+        return uuid4()
+
+    def rag_search(self, query: str, k: int = 5) -> list[dict[str, Any]]:
+        from noesis.kernel.kernel import SysCall
+
+        return list(self._call(SysCall.RAG_SEARCH, {"query": query, "k": k, "namespace": "workspace:user"}).get("hits") or [])
+
+    def memory_search(self, query: str, k: int = 5, types: list[str] | None = None) -> list[dict[str, Any]]:
+        from noesis.kernel.kernel import SysCall
+
+        return list(self._call(SysCall.MEMORY_SEARCH, {"query": query, "k": k, "types": types, "zone": "semantic"}).get("hits") or [])
+
+    def memory_store(self, content: str, *, memory_type: str = "semantic", importance: float = 0.5) -> dict[str, Any]:
+        from noesis.kernel.kernel import SysCall
+
+        payload = {"content": content, "memory_type": memory_type, "importance": importance, "zone": "semantic"}
+        return dict(self._call(SysCall.MEMORY_WRITE, payload).get("memory") or {})
+
+
 # ---------------------------------------------------------------------------
 # Output parsing helpers
 # ---------------------------------------------------------------------------
@@ -313,6 +352,7 @@ __all__ = [
     "DEFAULT_CALL_TIMEOUT_S",
     "AgentLLM",
     "KernelLLM",
+    "KernelSyscalls",
     "KernelToolGateway",
     "LLMCall",
     "LLMUnavailable",

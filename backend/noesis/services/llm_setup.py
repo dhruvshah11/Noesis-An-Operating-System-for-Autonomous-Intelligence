@@ -38,8 +38,45 @@ async def _probe_ollama(base_url: str, model: str) -> tuple[bool, str, list[str]
     return False, f"Ollama is up but model '{model}' is not pulled. Run `ollama pull {model}`.", models
 
 
+async def _configure_embeddings(kernel: Kernel, settings: Settings, available: list[str]) -> dict[str, Any]:
+    """Register an embedding model when one is usable; retrieval works without it (BM25)."""
+    info: dict[str, Any] = {"provider": settings.embedding_provider, "model": settings.embedding_model, "enabled": False, "reason": ""}
+    if settings.llm_mode == "off":
+        kernel._embedding_port = None
+        info["reason"] = "LLM_MODE=off — retrieval uses BM25 keyword search only."
+        return info
+    if settings.embedding_provider == "ollama":
+        if not available:
+            _ok, _reason, available = await _probe_ollama(str(settings.ollama_base_url), settings.embedding_model)
+        wanted = settings.embedding_model if ":" in settings.embedding_model else f"{settings.embedding_model}:latest"
+        if settings.embedding_model not in available and wanted not in available:
+            kernel._embedding_port = None
+            info["reason"] = f"Embedding model '{settings.embedding_model}' not pulled (`ollama pull {settings.embedding_model}`); using BM25 only."
+            return info
+    try:
+        from noesis.llm import get_embedding_provider
+
+        kernel.register_embedding_port(get_embedding_provider())  # type: ignore[arg-type]
+    except Exception as exc:
+        kernel._embedding_port = None
+        info["reason"] = f"Embedding provider unavailable: {exc}"[:300]
+        return info
+    info["enabled"] = True
+    info["reason"] = f"Hybrid retrieval with {settings.embedding_provider}:{settings.embedding_model}."
+    return info
+
+
 async def configure_llm(kernel: Kernel, settings: Settings) -> dict[str, Any]:
     """Probe the configured provider and (de)register it on the kernel."""
+    status = await _configure_chat(kernel, settings)
+    status["embeddings"] = await _configure_embeddings(kernel, settings, list(status.get("available_models") or []))
+    kb = kernel._services.get("knowledge")
+    if kb is not None:
+        kb.set_embedder(kernel._embedding_port)
+    return status
+
+
+async def _configure_chat(kernel: Kernel, settings: Settings) -> dict[str, Any]:
     status: dict[str, Any] = {
         "mode": settings.llm_mode,
         "provider": settings.default_provider,

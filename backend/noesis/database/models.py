@@ -186,3 +186,23 @@ class TaskExecution(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False, index=True)
 
     conversation: Mapped[Conversation | None] = relationship(back_populates="executions")
+
+
+class DocumentChunk(Base):
+    """One retrievable passage of an ingested document (+ optional embedding)."""
+
+    __tablename__ = "document_chunks"
+    __table_args__ = (Index("ix_chunks_user_doc", "user_id", "document_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    start_char: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    end_char: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # JSON list[float]; embedding_model records which model produced it so
+    # vectors from different models are never compared.
+    embedding_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)

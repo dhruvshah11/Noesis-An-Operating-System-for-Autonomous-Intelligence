@@ -310,6 +310,16 @@ class Kernel:
         log.info("kernel.agent_spawned", agent_id=agent_id, agent_type=agent_type, run_id=str(run_id))
         return AgentHandle(agent_id=agent_id, run_id=run_id)
 
+    def bind_context(self, handle: AgentHandle, *, tools: Any = None, user_id: str | None = None) -> None:
+        """Attach the per-run tool registry and the acting user to an agent."""
+        ctx = self._agents.get((handle.agent_id, handle.run_id))
+        if ctx is None:
+            return
+        if tools is not None:
+            ctx.state["tool_registry"] = tools
+        if user_id is not None:
+            ctx.state["user_id"] = user_id
+
     def bind_tools(self, handle: AgentHandle, registry: Any) -> None:
         """Attach the tool registry that ``TOOL_INVOKE`` resolves for this agent.
 
@@ -569,7 +579,36 @@ class Kernel:
                 )
             return SysCallResult(SysCall.MEMORY_READ, success=True, payload={"items": []})
 
+        async def _h_rag_search(ctx: AgentContext, payload: dict[str, Any]) -> SysCallResult:
+            kb = self._services.get("knowledge")
+            if kb is None:
+                return SysCallResult(SysCall.RAG_SEARCH, success=False, error="knowledge service not installed")
+            hits = await kb.search_documents(user_id=ctx.state.get("user_id"), query=str(payload.get("query") or ""), k=int(payload.get("k") or 5))
+            return SysCallResult(SysCall.RAG_SEARCH, success=True, payload={"hits": hits})
+
+        async def _h_memory_search(ctx: AgentContext, payload: dict[str, Any]) -> SysCallResult:
+            kb = self._services.get("knowledge")
+            if kb is None:
+                return SysCallResult(SysCall.MEMORY_SEARCH, success=False, error="knowledge service not installed")
+            hits = await kb.search_memory(
+                user_id=ctx.state.get("user_id"),
+                query=str(payload.get("query") or ""),
+                k=int(payload.get("k") or 5),
+                memory_types=payload.get("types") or None,
+            )
+            return SysCallResult(SysCall.MEMORY_SEARCH, success=True, payload={"hits": hits})
+
         async def _h_memory_write(ctx: AgentContext, payload: dict[str, Any]) -> SysCallResult:
+            kb = self._services.get("knowledge")
+            if kb is not None and payload.get("content"):
+                mem = await kb.store_memory(
+                    user_id=ctx.state.get("user_id"),
+                    content=str(payload["content"]),
+                    memory_type=str(payload.get("memory_type") or "semantic"),
+                    importance=float(payload.get("importance") or 0.5),
+                    metadata={"source_agent": ctx.agent_type, "run_id": str(ctx.run_id)},
+                )
+                return SysCallResult(SysCall.MEMORY_WRITE, success=True, payload={"memory": mem})
             tokens = int(payload.get("tokens", 0))
             zone = (payload.get("zone") or "working").lower()
             from .allocators import MemoryZone
@@ -684,6 +723,8 @@ class Kernel:
 
         self._handlers[SysCall.MEMORY_READ] = _h_memory_read
         self._handlers[SysCall.MEMORY_WRITE] = _h_memory_write
+        self._handlers[SysCall.MEMORY_SEARCH] = _h_memory_search
+        self._handlers[SysCall.RAG_SEARCH] = _h_rag_search
         self._handlers[SysCall.MODEL_CHAT] = _h_model_chat
         self._handlers[SysCall.MODEL_ROUTE] = _h_model_route
         self._handlers[SysCall.TOOL_INVOKE] = _h_tool_invoke
