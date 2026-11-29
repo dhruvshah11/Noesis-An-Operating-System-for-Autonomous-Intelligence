@@ -44,16 +44,20 @@ def event_loop_policy() -> Iterator[asyncio.AbstractEventLoopPolicy]:  # pragma:
 
 
 # ---------------------------------------------------------------------------
-# Minimal test Settings — in-memory SQLite, no external provider keys required.
+# Minimal test Settings — per-test SQLite file, no external provider keys required.
 # ---------------------------------------------------------------------------
 
 
 @pytest_asyncio.fixture
-def test_settings(monkeypatch) -> Settings:  # type: ignore[no-untyped-def]
+def test_settings(monkeypatch, tmp_path) -> Settings:  # type: ignore[no-untyped-def]
     """Isolated test settings.  Real provider keys are never needed for unit tests."""
     monkeypatch.setenv("APP_ENV", "development")
     monkeypatch.setenv("SECRET_KEY", "test-secret-key-change-me-for-tests-only")
-    monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+    # A fresh file per test, not ``:memory:``.  An in-memory aiosqlite engine
+    # shares ONE connection between all sessions, so a background run's
+    # uncommitted INSERT can be rolled back when a concurrent request's
+    # session ends -- the API's own pool never behaves like that.
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{(tmp_path / 'noesis-test.db').as_posix()}")
     monkeypatch.setenv("QDRANT_URL", "http://localhost:6333")
     monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
     monkeypatch.setenv("LLM_DEFAULT_PROVIDER", "ollama")
@@ -68,7 +72,7 @@ def test_settings(monkeypatch) -> Settings:  # type: ignore[no-untyped-def]
 
 @pytest_asyncio.fixture
 async def in_memory_sql(test_settings: Settings) -> AsyncIterator[AsyncSession]:
-    """In-memory SQLite session + schema created per-test."""
+    """Per-test SQLite session + schema."""
     from noesis.database.sql import Base
 
     engine = create_async_engine(test_settings.database_url, echo=False, future=True)

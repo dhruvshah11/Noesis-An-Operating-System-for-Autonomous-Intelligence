@@ -184,6 +184,12 @@ async def lifespan(app: FastAPI):
             await asyncio.wait_for(port.aclose(), timeout=2)
         except Exception:  # pragma: no cover - best effort
             pass
+    try:
+        from noesis.database.sql import dispose_engine
+
+        await asyncio.wait_for(dispose_engine(), timeout=2)
+    except Exception as exc:  # pragma: no cover - best effort
+        log.warning("app.db.dispose_failed", error=str(exc))
 
 
 def _validation_error_handler(request: Request, exc: RequestValidationError) -> Response:

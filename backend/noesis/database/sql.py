@@ -96,6 +96,14 @@ async def session_scope() -> AsyncIterator[AsyncSession]:
         await s.close()
 
 
+async def dispose_engine() -> None:
+    """Close every pooled connection and forget the singleton engine."""
+    global _engine, _session_factory
+    engine, _engine, _session_factory = _engine, None, None
+    if engine is not None:
+        await engine.dispose()
+
+
 async def init_database(*, create_tables: bool = True) -> None:
     """Create all schemas / tables + ensure filesystem directories exist.
 
