@@ -235,7 +235,7 @@ class KernelToolGateway:
             self._kernel.syscall(self._handle, SysCall.TOOL_INVOKE, {"tool": name, "args": dict(args)}),
             DEFAULT_CALL_TIMEOUT_S,
         )
-        entry: dict[str, Any] = {"tool": name, "operation": args.get("operation"), "path": args.get("path")}
+        entry: dict[str, Any] = {"tool": name, "operation": args.get("operation"), "path": args.get("path"), "ms": round(res.latency_ms, 1)}
         if res.denied:
             entry.update(ok=False, denied=True)
             self.calls.append(entry)

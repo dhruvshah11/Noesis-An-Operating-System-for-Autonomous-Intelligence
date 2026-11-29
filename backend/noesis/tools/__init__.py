@@ -1247,6 +1247,8 @@ class TestRunnerTool(ToolPort):
         env["PYTHONPATH"] = str(self._root)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
+        # Generated code is tested with plain pytest, not the server's plugins.
+        env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
         return env
 
     def invoke(self, args: Mapping[str, Any]) -> ToolResult:

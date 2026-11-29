@@ -46,7 +46,7 @@ def test_start_run_completes_and_persists(test_client: TestClient) -> None:
     assert resp.status_code == 202, resp.text
     run_id = _data(resp)["run_id"]
     run = _wait(test_client, run_id)
-    assert run["status"] in {"succeeded", "needs_review", "failed"}
+    assert run["status"] in {"succeeded", "needs_review", "failed"}, (run["status"], run.get("error"), [e.get("type") for e in run.get("events", [])])
     outcome = run["outcome"]
     assert outcome["final_answer"].startswith("## Result:")
     assert outcome["verdict"]["decision"] in {"signoff", "replan", "reject"}

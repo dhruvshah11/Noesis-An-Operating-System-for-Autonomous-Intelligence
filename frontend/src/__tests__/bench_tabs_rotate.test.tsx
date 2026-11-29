@@ -3,6 +3,20 @@ import { act, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// Render pages as a signed-in admin (the real provider talks to the API).
+vi.mock("@/lib/auth", () => {
+  const auth = {
+    phase: "authenticated",
+    user: { sub: "u1", email: "admin@example.com", full_name: "Test Admin", is_admin: true, roles: ["admin", "user"] },
+    status: { auth_mode: "required", registration_open: false, has_users: true },
+    login: () => Promise.resolve(),
+    register: () => Promise.resolve(),
+    logout: () => undefined,
+    reload: () => Promise.resolve(),
+  };
+  return { useAuth: () => auth, useRequireAuth: () => auth, AuthProvider: ({ children }: { children: unknown }) => children };
+});
+
 class ResizeObserverMock {
   observe() {
     void 0;

@@ -66,6 +66,32 @@ async def _configure_embeddings(kernel: Kernel, settings: Settings, available: l
     return info
 
 
+def _register_profile(kernel: Kernel, settings: Settings) -> None:
+    """Make the configured model visible to the router (and to cost accounting)."""
+    from noesis.kernel.model_router import ModelClass, ModelProfile
+    from noesis.types import ProviderType
+
+    local = settings.default_provider in {"ollama", "llamacpp"}
+    existing = [p for p in kernel._router._profiles if p.model_id == settings.default_model]
+    if existing:
+        return
+    kernel.register_model_profile(
+        ModelProfile(
+            provider=ProviderType(settings.default_provider),
+            model_id=settings.default_model,
+            model_class=ModelClass.CHAT_FAST if local else ModelClass.CHAT_BALANCED,
+            quality=0.7,
+            code=0.75,
+            context_tokens=32_000 if local else 128_000,
+            max_output_tokens=settings.max_tokens,
+            input_cost_per_1k=0.0,
+            output_cost_per_1k=0.0,
+            requires_gpu=local,
+            tags=("configured", "local") if local else ("configured",),
+        )
+    )
+
+
 async def configure_llm(kernel: Kernel, settings: Settings) -> dict[str, Any]:
     """Probe the configured provider and (de)register it on the kernel."""
     status = await _configure_chat(kernel, settings)
@@ -116,6 +142,7 @@ async def _configure_chat(kernel: Kernel, settings: Settings) -> dict[str, Any]:
         except Exception:  # pragma: no cover - best effort
             pass
     status["enabled"] = True
+    _register_profile(kernel, settings)
     if not status["reason"]:
         status["reason"] = f"Using {settings.default_provider}:{settings.default_model}."
     log.info("llm.enabled", provider=settings.default_provider, model=settings.default_model)

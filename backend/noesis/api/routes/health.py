@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict, dataclass
-from typing import Literal
+from typing import Any, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from sqlalchemy import text
 
 from noesis.api.deps import RequestID, err_envelope, ok_envelope
@@ -83,25 +83,43 @@ async def livez(request_id: RequestID) -> APIEnvelope[dict]:
     return ok_envelope({"status": "pass"}, request_id=request_id)
 
 
+async def _bounded(probe, name: str, timeout_s: float = 2.0) -> SubsystemHealth:
+    try:
+        return await asyncio.wait_for(probe(), timeout=timeout_s)
+    except TimeoutError:
+        return SubsystemHealth(name, "fail", timeout_s * 1000, error="timed out")
+
+
 @router.get("/readyz", response_model=APIEnvelope[dict])
-async def readyz(request_id: RequestID) -> APIEnvelope[dict]:
-    """Readiness probe — fails 503 if any subsystem probe fails."""
-    subsystems = await asyncio.gather(_probe_sqlite(), _probe_redis(), _probe_qdrant())
-    overall: Status = "pass" if all(s.status == "pass" for s in subsystems) else "fail"
-    payload = {
-        "status": overall,
-        "checks": {s.name: asdict(s) for s in subsystems},
+async def readyz(request_id: RequestID, request: Request) -> Any:
+    """Readiness: the SQL database must answer.  Redis and Qdrant are optional
+    accelerators (the knowledge base runs on SQL alone) and are reported, not
+    required; the model status is included for operators."""
+    sql, redis, qdrant = await asyncio.gather(_bounded(_probe_sqlite, "sql"), _bounded(_probe_redis, "redis"), _bounded(_probe_qdrant, "qdrant"))
+    llm = getattr(request.app.state, "llm_status", None) or {}
+    checks: dict[str, Any] = {
+        "sql": {**asdict(sql), "required": True},
+        "redis": {**asdict(redis), "required": False},
+        "qdrant": {**asdict(qdrant), "required": False},
+        "llm": {
+            "name": "llm",
+            "status": "pass" if llm.get("enabled") else "degraded",
+            "required": False,
+            "detail": llm.get("reason", ""),
+            "model": llm.get("model"),
+        },
     }
+    overall: Status = "pass" if sql.status == "pass" else "fail"
+    payload = {"status": overall, "checks": checks}
     if overall == "pass":
         return ok_envelope(payload, request_id=request_id)
-    return err_envelope(
-        "One or more subsystems are unhealthy",
-        request_id=request_id,
-        meta=payload,
-    )
+    from fastapi.responses import JSONResponse
+
+    body = err_envelope("SQL database is unavailable", request_id=request_id, meta=payload)
+    return JSONResponse(status_code=503, content=body.model_dump(mode="json"))
 
 
 @router.get("", response_model=APIEnvelope[dict])
-async def health(request_id: RequestID) -> APIEnvelope[dict]:
+async def health(request_id: RequestID, request: Request) -> Any:
     """Combined health view (convenience alias for /readyz)."""
-    return await readyz(request_id)
+    return await readyz(request_id, request)

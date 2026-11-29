@@ -583,6 +583,20 @@ class AgentSvc:
             await self._te_repo.create(te)
         except Exception as exc:
             log.warning("runtime.persist_step_failed", run_id=str(run_id), error=str(exc)[:200])
+        try:
+            from noesis.api.routes.v1_m3 import record_request, record_tool_trace
+
+            record_request(
+                duration_ms=int(result.duration_ms),
+                tokens_prompt=result.tokens_in,
+                tokens_completion=result.tokens_out,
+                cost_usd=result.cost_usd,
+                error=result.status == TaskStatus.FAILED,
+            )
+            for call in result.tool_calls:
+                record_tool_trace(tool_name=str(call.get("tool")), duration_ms=int(call.get("ms") or 0), error=not call.get("ok", False))
+        except Exception:  # metrics must never break a run
+            pass
         if conversation_id is not None and self._msg_repo is not None and result.report_type:
             msg = Message(
                 id=self._new_id(),
@@ -606,7 +620,7 @@ class AgentSvc:
             )
             lines.append(f"- **{r.agent_type}** ({mark}): {r.result_preview}")
         if files:
-            lines += ["", "Files in workspace: " + ", ".join(files)]
+            lines += ["", "Files written: " + ", ".join(files)]
         return "\n".join(lines)
 
     def _synthesize_llm(self, plan: ExecutionPlan, results: list[StepRunResult], files: list[str], llm: AgentLLM) -> str:
@@ -616,7 +630,7 @@ class AgentSvc:
             blocks.append(f"### {r.agent_type} — {TaskStatus(r.status).name}\n{clip(text, 2500)}")
         prompt = f"Goal: {plan.goal}\n\nStep results:\n" + "\n\n".join(blocks)
         if files:
-            prompt += "\n\nFiles in the workspace: " + ", ".join(files)
+            prompt += "\n\nFiles written in this run: " + ", ".join(files)
         call = llm.complete(clip(prompt, 12000), system=SYNTHESIS_SYSTEM, max_tokens=1500)
         if not call.content.strip():
             raise LLMUnavailable("empty synthesis")
@@ -741,12 +755,15 @@ class AgentSvc:
             await self._emit(on_event, {"type": "step_finished", "run_id": str(run_id), "step": result.to_dict()})
         files_res = registry.invoke("files", {"operation": "tree", "path": "."}) if "files" in registry.names else None
         files = [ln for ln in (files_res.stdout.splitlines() if files_res and files_res.success else []) if ln.strip()]
+        # Only files this run wrote go into the answer; the workspace may hold
+        # files from earlier turns of the same conversation.
+        run_files = sorted({f for r in ordered for f in ((r.report or {}).get("files_written") or [])})
         fin_handle = self._spawn(
             "executor", f"final-{run_id.hex[:8]}", run_id, (Capability(CapabilityOp.SEND_MESSAGE, "final_answer"),), conversation_id
         )
         fin_llm = self._llm_for(AgentType.EXECUTOR, fin_handle, loop)
         try:
-            answer, critic, verdict = await asyncio.to_thread(self._finish, plan, ordered, files, fin_llm)
+            answer, critic, verdict = await asyncio.to_thread(self._finish, plan, ordered, run_files, fin_llm)
         finally:
             if fin_handle is not None and self._kernel is not None:
                 self._kernel.release_agent(fin_handle)

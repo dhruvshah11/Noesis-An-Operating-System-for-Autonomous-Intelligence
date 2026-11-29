@@ -135,6 +135,19 @@ def _verify_token(header_value: str, *, required_cap: str | None) -> CapabilityT
     return token_payload
 
 
+async def _signed_in_user(request: Request) -> bool:
+    auth = request.headers.get("Authorization", "")
+    if not auth.lower().startswith("bearer "):
+        return False
+    try:
+        from noesis.api.auth import current_user
+
+        await current_user(request, auth)
+    except HTTPException:
+        return False
+    return True
+
+
 def requires_capabilities(*required: str) -> Callable[..., None]:
     """FastAPI `Depends` factory — assert the caller holds all listed capabilities.
 
@@ -159,7 +172,10 @@ def requires_capabilities(*required: str) -> Callable[..., None]:
             ),
         ] = None,
     ) -> None:
-        _ = request
+        if (x_noesis_capability_token is None or not x_noesis_capability_token.strip()) and await _signed_in_user(request):
+            # A signed-in dashboard user may read benchmark results; machine
+            # callers keep using kernel-minted capability tokens.
+            return
         if x_noesis_capability_token is None or not x_noesis_capability_token.strip():
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

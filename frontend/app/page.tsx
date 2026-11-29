@@ -1,189 +1,168 @@
 "use client";
 
-import { Suspense } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Activity, ArrowRight, Bot, BrainCircuit, Coins, FileSearch, MessageSquare, Plus, Workflow } from "lucide-react";
+import Link from "next/link";
+
+import { Card, EmptyState, ErrorBox, PageHeader, Spinner, Stat, StatusPill } from "@/components/common";
 import { DashboardShell } from "@/components/layout/DashboardShell";
-import { KpiGrid } from "@/components/dashboard/KpiGrid";
-import { MiniTimeline } from "@/components/dashboard/MiniTimeline";
-import { TopToolsTable } from "@/components/dashboard/TopToolsTable";
-import { QuickActionsStrip } from "@/components/dashboard/QuickActionsStrip";
-import { MetricsDashboard } from "@/components/dashboard/MetricsDashboard";
-import { buildMockObservability, buildMockTraces } from "@/testing/mocks";
-import { fetchObservability, listTraces } from "@/lib/api/endpoints";
-import { NOESIS_BRAND } from "@/lib/brand";
-import { DemoPipelineSankey, useDemoMode } from "@/lib/demo";
-import { PALETTE } from "@/lib/agents_codenames";
+import { api } from "@/lib/api/client";
+import type { RunSummary } from "@/lib/api/types";
+import { useAuth } from "@/lib/auth";
+import { formatDurationMs, formatNumber, timeAgo } from "@/lib/format";
 
-const AGENT_PALETTE_LEGEND = [
-  {
-    label: "Planning / Analysis / Research / Supervisory / Memory",
-    agents: "Manan · Darshak · Anveshak · Nirikshak · Paalak",
-    hex: PALETTE.purple500,
-    key: "purple500",
-  },
-  {
-    label: "Coding / Testing",
-    agents: "Vidya · Parikshak",
-    hex: PALETTE.green500,
-    key: "green500",
-  },
-  {
-    label: "Tooling / Execution",
-    agents: "Karmakarta · Kriyakārī",
-    hex: PALETTE.amber500,
-    key: "amber500",
-  },
-  {
-    label: "Security Audit",
-    agents: "Rakshak",
-    hex: PALETTE.red500,
-    key: "red500",
-  },
-  {
-    label: "Critique / Synthesis",
-    agents: "Vivechak · Samanyakā",
-    hex: PALETTE.cyan500,
-    key: "cyan500",
-  },
-  {
-    label: "Memory (fallback emphasis)",
-    agents: "Paalak alt",
-    hex: PALETTE.purple700,
-    key: "purple700",
-  },
-] as const;
-
-function DashboardInner(): JSX.Element {
-  const demo = useDemoMode();
-
-  const obsQuery = useQuery({
-    queryKey: ["observability", "summary", 3600] as const,
-    queryFn: async () => await fetchObservability(3600),
-    placeholderData: demo.isDemoMode ? buildMockObservability(demo.seed) : buildMockObservability(1),
-    retry: 1,
-    enabled: !demo.isDemoMode,
-  });
-
-  const tracesQuery = useQuery({
-    queryKey: ["traces", "list"] as const,
-    queryFn: async () => await listTraces(),
-    placeholderData: demo.isDemoMode ? buildMockTraces(demo.seed) : buildMockTraces(2),
-    retry: 1,
-    enabled: !demo.isDemoMode,
-  });
-
-  const summary = obsQuery.data ?? (demo.isDemoMode ? buildMockObservability(demo.seed) : buildMockObservability(1));
-  const traces = (tracesQuery.data ?? (demo.isDemoMode ? buildMockTraces(demo.seed) : buildMockTraces(2))).slice(0, 4);
-
-  const hasQueryError = !demo.isDemoMode && (obsQuery.isError || tracesQuery.isError);
-  const isRefetching = !demo.isDemoMode && (obsQuery.isFetching || tracesQuery.isFetching);
-
+function ModelBanner(): JSX.Element | null {
+  const { data } = useQuery({ queryKey: ["llm-status"], queryFn: api.llmStatus });
+  if (!data || data.enabled) return null;
   return (
-    <DashboardShell>
-      <header className="flex flex-col gap-1">
-        <p className="text-xs uppercase tracking-[0.18em] text-brand-600 dark:text-brand-300 font-semibold">
-          {NOESIS_BRAND.milestone} · Dashboard
-          {demo.isDemoMode && (
-            <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#6E56CF]/80 via-[#22c55e]/70 to-[#06b6d4]/60 px-2 py-0.5 text-[10px] font-bold text-white">
-              DEMO MODE · seed=42
-            </span>
-          )}
-          {isRefetching && (
-            <span className="ml-2 inline-flex items-center gap-1 text-brand-500 dark:text-brand-400">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-brand-500 dark:bg-brand-400" />
-              syncing
-            </span>
-          )}
-        </p>
-        <h1 className="text-2xl font-bold tracking-tight text-ink-950 dark:text-ink-50">
-          Welcome back — here&apos;s the state of your autonomous workspace.
-        </h1>
-        {hasQueryError && (
-          <p className="mt-1 text-sm text-amber-700 dark:text-amber-300">
-            Backend unreachable — falling back to local mock data. Start the kernel on :8000 for live observability.
-          </p>
-        )}
-        {demo.isDemoMode && (
-          <p className="mt-1 text-sm text-brand-purple dark:text-brand-purple">
-            Viva demo mode active: 12-node Sanskrit codename workflow pre-loaded. Navigate to Agents tab for full workbench view.
-          </p>
-        )}
-      </header>
+    <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100">
+      <p className="font-semibold">No language model connected — agents are running their deterministic fallbacks.</p>
+      <p className="mt-1">{data.reason}</p>
+      <p className="mt-1">
+        For a local model run <code className="font-mono">ollama pull {data.model}</code>, then use <Link className="underline" href="/settings">Settings → Re-check model</Link>.
+      </p>
+    </div>
+  );
+}
 
-      <QuickActionsStrip />
-
-      {demo.isDemoMode && demo.workflowNodes.length > 0 && (
-        <DemoPipelineSankey nodes={demo.workflowNodes} />
-      )}
-
-      <KpiGrid summary={summary} />
-
-      <section className="grid gap-6 xl:grid-cols-[1.3fr_1fr]">
-        <MiniTimeline traces={traces} />
-        <TopToolsTable summary={summary} />
-      </section>
-
-      <MetricsDashboard summary={summary} />
-
-      <section
-        className="card p-5 animate-fade-in"
-        aria-label="Agent palette legend"
-        data-testid="palette-legend-strip"
-      >
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <p className="text-xs uppercase tracking-[0.18em] text-brand-600 dark:text-brand-300 font-semibold">
-              Palette · 6-color brand system
-            </p>
-            <h2 className="text-sm font-semibold text-ink-950 dark:text-ink-50 mt-0.5">
-              Sanskrit agent codenames → brand palette mapping
-            </h2>
-          </div>
-          <span className="chip !border-ink-300 dark:!border-ink-700 !bg-ink-50 dark:!bg-ink-900/60 !text-ink-600 dark:!text-ink-300">
-            12 agents · 6 colors
-          </span>
-        </div>
-
-        <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-          {AGENT_PALETTE_LEGEND.map((entry) => (
-            <div
-              key={entry.key}
-              data-testid={`palette-swatch-${entry.key}`}
-              data-palette-hex={entry.hex}
-              className="flex items-start gap-3 rounded-xl border border-ink-200 dark:border-ink-800 p-3 transition hover:border-ink-300 dark:hover:border-ink-700"
-            >
-              <div
-                className="h-10 w-10 rounded-lg shrink-0 ring-2 ring-white/50 dark:ring-ink-900/50 shadow-sm"
-                style={{ backgroundColor: entry.hex }}
-                data-testid={`palette-swatch-color-${entry.key}`}
-              />
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold text-ink-950 dark:text-ink-50 truncate">
-                  {entry.label}
-                </p>
-                <p
-                  className="text-xs mt-0.5 font-medium truncate"
-                  style={{ color: entry.hex }}
-                  data-testid={`palette-swatch-agents-${entry.key}`}
-                >
-                  {entry.agents}
-                </p>
-                <p className="text-[10px] mt-1 text-ink-500 dark:text-ink-400 font-mono tabular-nums">
-                  {entry.hex.toUpperCase()}
-                </p>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-    </DashboardShell>
+function RunRow({ run }: { readonly run: RunSummary }): JSX.Element {
+  const href = run.conversation_id ? `/conversations/${run.conversation_id}` : `/runs/${run.run_id}`;
+  return (
+    <li>
+      <Link href={href} className="flex items-center gap-3 rounded-xl px-3 py-2.5 transition hover:bg-ink-50 dark:hover:bg-ink-900/50">
+        <StatusPill status={run.status} />
+        <span className="min-w-0 flex-1 truncate text-sm">{run.goal}</span>
+        <span className="hidden shrink-0 text-xs tabular-nums text-ink-500 sm:inline">
+          {run.steps_done}/{run.steps_total || "?"} steps
+        </span>
+        <span className="w-20 shrink-0 text-right text-xs text-ink-500">{timeAgo(run.created_at)}</span>
+      </Link>
+    </li>
   );
 }
 
 export default function DashboardPage(): JSX.Element {
+  const { user, phase } = useAuth();
+  const ready = phase === "authenticated";
+  const runs = useQuery({ queryKey: ["runs"], queryFn: () => api.listRuns(), enabled: ready, refetchInterval: 5000 });
+  const convs = useQuery({ queryKey: ["conversations", ""], queryFn: () => api.listConversations(), enabled: ready });
+  const docs = useQuery({ queryKey: ["documents"], queryFn: api.listDocuments, enabled: ready });
+  const mems = useQuery({ queryKey: ["memory", ""], queryFn: () => api.listMemory(), enabled: ready });
+  const kernel = useQuery({ queryKey: ["kernel-state"], queryFn: api.kernelState, enabled: ready, refetchInterval: 10_000 });
+
+  const allRuns = runs.data ?? [];
+  const finished = allRuns.filter((r) => ["succeeded", "needs_review", "failed"].includes(r.status));
+  const succeeded = finished.filter((r) => r.status === "succeeded").length;
+  const tokens = allRuns.reduce((acc, r) => acc + (r.tokens_in ?? 0) + (r.tokens_out ?? 0), 0);
+  const active = allRuns.filter((r) => ["queued", "planning", "running"].includes(r.status)).length;
+  const chunks = (docs.data ?? []).reduce((acc, d) => acc + d.chunk_count, 0);
+
   return (
-    <Suspense fallback={<div className="p-10 text-center text-ink-500 dark:text-ink-400">Loading dashboard\u2026</div>}>
-      <DashboardInner />
-    </Suspense>
+    <DashboardShell>
+      <PageHeader
+        eyebrow="Dashboard"
+        title={`Welcome${user?.full_name ? `, ${user.full_name.split(" ")[0]}` : ""}`}
+        description="Give Noesis a goal; the planner splits it into steps, specialist agents execute them under kernel-enforced capabilities, and the executor signs off the result."
+        actions={
+          <Link href="/conversations?new=1" className="btn-primary">
+            <Plus className="h-4 w-4" aria-hidden /> New chat
+          </Link>
+        }
+      />
+      <ModelBanner />
+
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <Stat label="Runs (this session)" value={formatNumber(allRuns.length, 0)} hint={active ? `${active} active now` : finished.length ? `${succeeded}/${finished.length} signed off` : "No runs yet"} icon={<Workflow className="h-4 w-4" />} />
+        <Stat label="Model tokens" value={formatNumber(tokens)} hint="prompt + completion, all runs" icon={<Coins className="h-4 w-4" />} />
+        <Stat label="Documents" value={formatNumber(docs.data?.length ?? 0, 0)} hint={`${formatNumber(chunks, 0)} searchable chunks`} icon={<FileSearch className="h-4 w-4" />} />
+        <Stat label="Memories" value={formatNumber(mems.data?.length ?? 0, 0)} hint="long-term, per user" icon={<BrainCircuit className="h-4 w-4" />} />
+      </div>
+
+      <div className="grid gap-6 xl:grid-cols-3">
+        <Card
+          className="xl:col-span-2"
+          title="Recent runs"
+          actions={
+            <Link href="/runs" className="inline-flex items-center gap-1 text-xs font-medium text-brand-600 dark:text-brand-300">
+              All runs <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          }
+        >
+          {runs.isLoading ? (
+            <Spinner />
+          ) : runs.isError ? (
+            <ErrorBox error={runs.error} onRetry={() => void runs.refetch()} />
+          ) : allRuns.length === 0 ? (
+            <EmptyState
+              title="No runs yet"
+              hint="Type a goal into “Ask Noesis” above, or start a chat. Run history lives in memory until the backend restarts; step results are stored permanently."
+            />
+          ) : (
+            <ul className="-mx-3 divide-y divide-ink-100 dark:divide-ink-900">{allRuns.slice(0, 8).map((r) => <RunRow key={r.run_id} run={r} />)}</ul>
+          )}
+        </Card>
+
+        <div className="space-y-6">
+          <Card title="Quick actions">
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { href: "/conversations?new=1", label: "New chat", Icon: MessageSquare },
+                { href: "/documents", label: "Add documents", Icon: FileSearch },
+                { href: "/agents", label: "Agent playground", Icon: Bot },
+                { href: "/metrics", label: "Kernel traces", Icon: Activity },
+              ].map(({ href, label, Icon }) => (
+                <Link key={href} href={href} className="flex items-center gap-2 rounded-xl border border-ink-200 px-3 py-3 text-sm font-medium transition hover:border-brand-300 hover:bg-brand-50/50 dark:border-ink-800 dark:hover:border-brand-800 dark:hover:bg-brand-950/30">
+                  <Icon className="h-4 w-4 text-brand-600 dark:text-brand-300" aria-hidden /> {label}
+                </Link>
+              ))}
+            </div>
+          </Card>
+
+          <Card title="Kernel">
+            {kernel.data ? (
+              <dl className="grid grid-cols-2 gap-3 text-sm">
+                <div>
+                  <dt className="text-xs text-ink-500">State</dt>
+                  <dd className="mt-0.5"><StatusPill status={kernel.data.kernel_state === "running" ? "pass" : typeof kernel.data.kernel_state === "string" ? kernel.data.kernel_state : "unknown"} /></dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-ink-500">Uptime</dt>
+                  <dd className="mt-0.5 tabular-nums">{formatDurationMs(Number(kernel.data.uptime_s ?? 0) * 1000)}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-ink-500">Syscall handlers</dt>
+                  <dd className="mt-0.5 tabular-nums">{Array.isArray(kernel.data.handlers_registered) ? kernel.data.handlers_registered.length : "—"}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-ink-500">Spans captured</dt>
+                  <dd className="mt-0.5 tabular-nums">{formatNumber(Number(kernel.data.spans_captured ?? 0), 0)}</dd>
+                </div>
+              </dl>
+            ) : kernel.isError ? (
+              <ErrorBox error={kernel.error} />
+            ) : (
+              <Spinner />
+            )}
+          </Card>
+
+          <Card title="Recent chats" actions={<Link href="/conversations" className="text-xs font-medium text-brand-600 dark:text-brand-300">All</Link>}>
+            {(convs.data ?? []).length === 0 ? (
+              <p className="text-sm text-ink-500">No conversations yet.</p>
+            ) : (
+              <ul className="space-y-1">
+                {(convs.data ?? []).slice(0, 5).map((c) => (
+                  <li key={c.id}>
+                    <Link href={`/conversations/${c.id}`} className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-ink-50 dark:hover:bg-ink-900/50">
+                      <span className="truncate">{c.title}</span>
+                      <span className="shrink-0 text-xs text-ink-500">{timeAgo(c.updated_at)}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+        </div>
+      </div>
+    </DashboardShell>
   );
 }

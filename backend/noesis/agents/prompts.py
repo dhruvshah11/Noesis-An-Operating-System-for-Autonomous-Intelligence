@@ -62,8 +62,8 @@ Only use tools from the manifest, with arguments matching their schema. Use at m
 Reply with ONLY this JSON: {"calls": [{"name": "<tool>", "args": {...}}]}"""
 
 SYNTHESIS_SYSTEM = """You are Noesis. Write the final answer to the user's goal from the step results below.
-Be direct and complete; use Markdown. If code files were written, list them with one line each on what they do
-and state whether their tests passed. Do not invent results that are not in the step outputs."""
+Be direct and complete; use Markdown. If the step results list files written in this run, name each with one line on what it does
+and state whether its tests passed. Do not mention files otherwise. Do not invent results that are not in the step outputs."""
 
 __all__ = [
     "CODING_REPAIR_SUFFIX",

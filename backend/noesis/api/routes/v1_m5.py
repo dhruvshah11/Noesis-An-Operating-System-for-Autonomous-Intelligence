@@ -276,7 +276,7 @@ async def get_conversation(
     req_id: RequestID,
     conversation_id: UUID,
     include_messages: bool = Query(default=True),
-    limit_messages: int = Query(default=50, ge=1, le=500),
+    limit_messages: int = Query(default=200, ge=1, le=200),
 ):
     conv = await owned_conversation(request, conversation_id)
     msg_repo: ports.MessageRepositoryPort = await get_msg_repo(request)
