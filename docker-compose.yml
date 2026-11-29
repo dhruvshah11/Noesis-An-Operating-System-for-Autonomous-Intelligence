@@ -1,84 +1,99 @@
-# ======================================================================
-# Noesis — Full-stack development compose
-# ======================================================================
-# Two services:
-#   · backend  :8000 — Noesis FastAPI kernel + v1 routes + SQLite DB volume
-#   · frontend :3000 — Next.js 14 dashboard (talks to backend via service DNS)
+# =====================================================================
+# Noesis — full stack: dashboard + API + local model server
+# =====================================================================
+#   cp .env.example .env        # set SECRET_KEY (and optionally ADMIN_*)
+#   docker compose up -d --build
+#   open http://localhost:3000  # first visit creates the admin account
 #
-# Frontend → backend traffic goes DIRECTLY via docker-compose service name
-# (`backend:8000`) at SSR build/request time; browser-side traffic is
-# rewritten through Next's /api/backend/:path* proxy → backend:8000.
-#
-# Backend CORS (set in Noesis v1_m3 create_app) already permits:
-#   ["http://localhost:3000"]
-#
-# Usage:
-#   docker compose up --build   # first-time build + launch
-#   docker compose up           # subsequent launches (cached layers)
-#   docker compose down -v      # teardown (also wipe SQLite volume)
-# ======================================================================
+# NVIDIA GPU on a laptop/server:  add  -f docker-compose.gpu.yml
+# Jetson Orin:                    see deploy/jetson/README.md
+# Hosted model instead of Ollama: set DEFAULT_PROVIDER + API key in .env
+# =====================================================================
+name: noesis
+
+x-ollama-image: &ollama-image ${OLLAMA_IMAGE:-ollama/ollama:0.5.4}
 
 services:
-  # ------------------------------------------------------------------
-  # Noesis Backend (uvicorn + FastAPI + SQLite volume)
-  # ------------------------------------------------------------------
+  ollama:
+    image: *ollama-image
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: 24h
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "2"
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 10s
+
+  # One-shot: download the chat + embedding models into the ollama volume.
+  ollama-pull:
+    image: *ollama-image
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      CHAT_MODEL: ${CHAT_MODEL:-qwen2.5-coder:7b}
+      EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
+    entrypoint: ["/bin/sh", "-c", "ollama pull \"$$CHAT_MODEL\" && ollama pull \"$$EMBED_MODEL\""]
+    restart: "no"
+
   backend:
     build:
       context: ./backend
-      dockerfile: Dockerfile
-    image: astraos-backend:local
+    image: noesis-backend:${NOESIS_TAG:-local}
     restart: unless-stopped
+    depends_on:
+      # Not required: with a hosted provider you can `docker compose up backend frontend`
+      # and the API re-checks the model every 30 s in LLM_MODE=auto.
+      ollama:
+        condition: service_started
+        required: false
     environment:
-      APP_ENV: production
-      DATABASE_URL: sqlite+aiosqlite:////app/data/noesis.db
-      JWT_SECRET: ${JWT_SECRET:-please-change-this-secret-to-32-bytes-minimum}
-      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
-      BACKEND_PORT: 8000
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/health/livez || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
-    ports:
-      - "8000:8000"
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env (openssl rand -hex 32)}
+      AUTH_MODE: ${AUTH_MODE:-required}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      LLM_MODE: ${LLM_MODE:-auto}
+      DEFAULT_PROVIDER: ${DEFAULT_PROVIDER:-ollama}
+      FALLBACK_PROVIDER: ${DEFAULT_PROVIDER:-ollama}
+      DEFAULT_MODEL: ${CHAT_MODEL:-qwen2.5-coder:7b}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-ollama}
+      EMBEDDING_MODEL: ${EMBED_MODEL:-nomic-embed-text}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      TIMEOUT: ${LLM_TIMEOUT:-300}
+      MAX_CONCURRENT_RUNS: ${MAX_CONCURRENT_RUNS:-1}
     volumes:
-      - astraos-backend-data:/app/data
-      - astraos-backend-uploads:/app/uploads
+      - noesis-data:/app/data
+      - noesis-workspace:/app/workspace
+    ports:
+      - "${API_PORT:-8000}:8000"
 
-  # ------------------------------------------------------------------
-  # Noesis Frontend (Next.js 14 App Router, production build)
-  # ------------------------------------------------------------------
   frontend:
     build:
       context: ./frontend
-      dockerfile: Dockerfile
-    image: astraos-frontend:local
+    image: noesis-frontend:${NOESIS_TAG:-local}
     restart: unless-stopped
     depends_on:
       backend:
         condition: service_healthy
     environment:
-      NODE_ENV: production
-      # Server-side (SSR/ISR) backend URL = docker-compose DNS name
       BACKEND_BASE_URL: http://backend:8000
-      # Client-side (browser) value: absolute URL is optional since we
-      # proxy through /api/backend, but setting explicit is clearer for
-      # direct-fetch integrations or external clients.
-      NEXT_PUBLIC_API_BASE: /api/backend
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "node -e \"require('http').get('http://127.0.0.1:3000',r=>{process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))\" || exit 1",
-        ]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
     ports:
-      - "3000:3000"
+      - "${WEB_PORT:-3000}:3000"
 
 volumes:
-  astraos-backend-data:
-  astraos-backend-uploads:
+  ollama:
+  noesis-data:
+  noesis-workspace:

@@ -61,6 +61,8 @@ class LLMSettings(BaseSettings):
     # on:   always register the model (calls fail loudly if it is down).
     # off:  never call a model — deterministic heuristic agents only.
     llm_mode: Literal["auto", "on", "off"] = "auto"
+    # In auto mode, re-check an unavailable model every N seconds (0 = never).
+    llm_reprobe_s: Annotated[float, Field(ge=0.0, le=3600.0)] = 30.0
 
 
 class DatabaseSettings(BaseSettings):

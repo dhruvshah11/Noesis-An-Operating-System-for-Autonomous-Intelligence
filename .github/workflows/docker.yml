@@ -1,0 +1,55 @@
+name: Docker images
+
+on:
+  push:
+    branches: [main]
+    paths: ['backend/**', 'frontend/**', 'docker-compose*.yml', 'deploy/**', '.github/workflows/docker.yml']
+  pull_request:
+    branches: [main]
+    paths: ['backend/**', 'frontend/**', 'docker-compose*.yml', 'deploy/**', '.github/workflows/docker.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.image }} (amd64 + arm64)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build linux/amd64 + linux/arm64 (Jetson)
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.image }}
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  compose:
+    name: Compose stack smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate compose files
+        run: |
+          SECRET_KEY=ci docker compose config -q
+          SECRET_KEY=ci docker compose -f docker-compose.yml -f docker-compose.gpu.yml config -q
+          (cd deploy/jetson && SECRET_KEY=ci docker compose --profile container-ollama config -q)
+      - name: Start API + dashboard (no model)
+        run: |
+          SECRET_KEY=ci-secret-key LLM_MODE=off docker compose up -d --build backend frontend
+          for i in $(seq 1 60); do curl -fsS http://localhost:8000/health/livez && break; sleep 2; done
+          for i in $(seq 1 60); do curl -fsS http://localhost:3000/api/backend/v1/auth/status && break; sleep 2; done
+          curl -fsS http://localhost:3000/api/backend/v1/auth/status | grep -q '"auth_mode"'
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs

@@ -1,0 +1,75 @@
+# =====================================================================
+# Noesis on NVIDIA Jetson Orin (JetPack 5/6, aarch64)
+# =====================================================================
+# Run ./setup.sh — it writes .env and starts this file.  Manual use:
+#   docker compose --env-file .env up -d --build                 # native Ollama on the host
+#   docker compose --env-file .env --profile container-ollama up -d --build
+#
+# Everything uses host networking: one box, the model server stays on
+# 127.0.0.1, and only the dashboard (:3000) and API (:8000) are exposed.
+# =====================================================================
+name: noesis
+
+services:
+  # Optional: Ollama in a container with CUDA for Jetson (jetson-containers).
+  # Default is a native install (`curl -fsSL https://ollama.com/install.sh | sh`).
+  ollama:
+    profiles: ["container-ollama"]
+    image: ${OLLAMA_IMAGE:-dustynv/ollama:r36.4.0}
+    runtime: nvidia
+    network_mode: host
+    restart: unless-stopped
+    command: ["ollama", "serve"]
+    environment:
+      OLLAMA_HOST: 127.0.0.1:11434
+      OLLAMA_MODELS: /data/models/ollama
+      OLLAMA_KEEP_ALIVE: 24h
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "2"
+    volumes:
+      - ollama-models:/data/models/ollama
+
+  backend:
+    build:
+      context: ../../backend
+    image: noesis-backend:${NOESIS_TAG:-local}
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?run ./setup.sh or set SECRET_KEY in .env}
+      AUTH_MODE: ${AUTH_MODE:-required}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      LLM_MODE: ${LLM_MODE:-auto}
+      DEFAULT_PROVIDER: ollama
+      FALLBACK_PROVIDER: ollama
+      DEFAULT_MODEL: ${CHAT_MODEL:-qwen2.5-coder:3b}
+      EMBEDDING_PROVIDER: ollama
+      EMBEDDING_MODEL: ${EMBED_MODEL:-nomic-embed-text}
+      OLLAMA_BASE_URL: http://127.0.0.1:11434
+      # Small models on an embedded GPU: shorter outputs, generous timeouts.
+      MAX_TOKENS: ${MAX_TOKENS:-1536}
+      TIMEOUT: ${LLM_TIMEOUT:-600}
+      MAX_CONCURRENT_RUNS: "1"
+    volumes:
+      - noesis-data:/app/data
+      - noesis-workspace:/app/workspace
+
+  frontend:
+    build:
+      context: ../../frontend
+    image: noesis-frontend:${NOESIS_TAG:-local}
+    network_mode: host
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      BACKEND_BASE_URL: http://127.0.0.1:8000
+      PORT: "3000"
+
+volumes:
+  ollama-models:
+  noesis-data:
+  noesis-workspace:

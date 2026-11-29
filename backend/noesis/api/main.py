@@ -138,6 +138,21 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         log.warning("app.redis.warmup_failed", error=str(exc))
 
+    async def _reprobe_llm() -> None:
+        # Appliances (e.g. a Jetson) often start the API before the model has
+        # finished downloading; keep checking until it is available.
+        while True:
+            await asyncio.sleep(settings.llm_reprobe_s)
+            status_now = getattr(app.state, "llm_status", {}) or {}
+            if settings.llm_mode != "auto" or (status_now.get("enabled") and (status_now.get("embeddings") or {}).get("enabled")):
+                continue
+            try:
+                app.state.llm_status = await configure_llm(kernel, settings)
+            except Exception as exc:  # pragma: no cover - best effort
+                log.warning("app.llm_reprobe_failed", error=str(exc))
+
+    reprobe_task = asyncio.create_task(_reprobe_llm(), name="noesis-llm-reprobe") if settings.llm_reprobe_s > 0 else None
+
     log.info(
         "app.started",
         port=settings.app_port,
@@ -149,6 +164,8 @@ async def lifespan(app: FastAPI):
     # Keep teardowns short (1-5s) with timeouts — TestClient shutdown on
     # Windows/IOCP must not hang forever, otherwise integration tests hang.
     log.info("app.shutdown")
+    if reprobe_task is not None:
+        reprobe_task.cancel()
     try:
         await asyncio.wait_for(app.state.runs.shutdown(), timeout=3)
     except Exception as exc:  # pragma: no cover - best effort
