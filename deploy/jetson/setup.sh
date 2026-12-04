@@ -131,6 +131,6 @@ for i in $(seq 1 90); do curl -fsS http://127.0.0.1:8000/health/livez >/dev/null
 curl -fsS http://127.0.0.1:8000/health/livez >/dev/null || die "Backend did not become healthy: docker compose logs backend"
 MODEL_STATE=$(curl -fsS http://127.0.0.1:8000/v1/health/readyz | grep -o '"llm":{[^}]*}' || true)
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-say "Noesis is up:  http://${IP:-localhost}:3000   (API: http://${IP:-localhost}:8000/docs)"
+say "Noesis is up:  http://${IP:-localhost}:3000   (API health: http://${IP:-localhost}:8000/health/readyz)"
 say "Model status: ${MODEL_STATE:-see Settings page}"
 say "Logs: docker compose logs -f backend   ·   Stop: docker compose down"
