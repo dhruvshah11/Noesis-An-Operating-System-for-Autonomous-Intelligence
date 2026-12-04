@@ -20,7 +20,7 @@ Adapters live next to the concrete technology they wrap (e.g.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from noesis.types import (
@@ -40,7 +40,7 @@ from noesis.types import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
     from datetime import datetime
 
 # ---------------------------------------------------------------------------
@@ -72,11 +72,18 @@ class ChatPort(ABC):
         messages: Sequence[ChatMessage],
         *,
         tools: list[dict] | None = None,
+        tool_choice: str | dict | None = None,
         system_prompt: str | None = None,
         **override_kwargs: object,
-    ) -> Iterable[str]:
+    ) -> AsyncIterator[str]:
         """Optional streaming override — default yields content in one chunk."""
-        response = await self.chat(messages, tools=tools, system_prompt=system_prompt, **override_kwargs)
+        response = await self.chat(
+            messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            system_prompt=system_prompt,
+            **override_kwargs,
+        )
         if response.content:
             yield response.content
 
@@ -96,23 +103,23 @@ class EmbeddingPort(ABC):
 # Repository ports (persistence, CRUD + paginated reads)
 # ---------------------------------------------------------------------------
 
-_KT = TypeVar("_KT")  # primary key type, usually UUID
-_T = TypeVar("_T")
-
 
 class RepositoryPort[T, KT](ABC):
-    """Minimal pure-CRUD interface; domain repos extend with custom finders."""
+    """Minimal pure-CRUD interface; domain repos extend with custom finders.
+
+    ``T`` is the entity type, ``KT`` the primary-key type (usually ``UUID``).
+    """
 
     @abstractmethod
-    async def get(self, id: _KT) -> _T | None: ...
+    async def get(self, id: KT) -> T | None: ...
     @abstractmethod
-    async def create(self, entity: _T) -> _T: ...
+    async def create(self, entity: T) -> T: ...
     @abstractmethod
-    async def update(self, entity: _T) -> _T: ...
+    async def update(self, entity: T) -> T: ...
     @abstractmethod
-    async def delete(self, id: _KT) -> bool: ...
+    async def delete(self, id: KT) -> bool: ...
     @abstractmethod
-    async def list(self, params: PageParams) -> Page[_T]: ...
+    async def list(self, params: PageParams) -> Page[T]: ...
 
 
 class UserRepositoryPort(RepositoryPort[User, UUID]):

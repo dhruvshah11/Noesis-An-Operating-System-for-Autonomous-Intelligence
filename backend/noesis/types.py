@@ -35,7 +35,7 @@ class StrEnum(str, Enum):
     """A string-backed Enum that serialises to its value."""
 
     def __str__(self) -> str:  # pragma: no cover - trivial
-        return self.value
+        return str(self.value)
 
 
 class ProviderType(StrEnum):

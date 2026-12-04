@@ -26,26 +26,37 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import UTC
-from typing import TYPE_CHECKING, Any, TypeVar
-from uuid import uuid4
+from typing import TYPE_CHECKING, TypeVar, cast
+from uuid import UUID, uuid4
 
 from noesis.logging import get_logger
 
 if TYPE_CHECKING:
     from types import TracebackType
 
+    # PEP 747: ``TypeForm[T]`` accepts any type expression evaluating to ``T``
+    # — including abstract classes (our ports), which ``type[T]`` rejects
+    # (mypy ``type-abstract``).  Annotation-only, so no runtime dependency.
+    from typing_extensions import TypeForm
+
 log = get_logger(__name__)
 
 T = TypeVar("T")
+
+
+def _type_name(abstract: object) -> str:
+    return getattr(abstract, "__name__", repr(abstract))
 
 
 class Container:
     """Minimal async-safe DI container."""
 
     def __init__(self) -> None:
-        # Abstract type -> (factory callable, cached_instance)
-        self._registry: dict[type, tuple[Callable[[Container], Awaitable[Any] | Any], Any]] = {}
-        self._registry_instances: dict[type, Any] = {}
+        # Abstract type -> (factory callable, singleton?).  Keys are the type
+        # objects passed to ``register``; values are heterogeneous, so they are
+        # stored as ``object`` and re-typed by ``get`` from its ``abstract`` arg.
+        self._registry: dict[object, tuple[Callable[[Container], object], bool]] = {}
+        self._registry_instances: dict[object, object] = {}
         # Async cleanup callbacks (e.g. aclose() on httpx clients)
         self._closers: list[Callable[[], Awaitable[None]]] = []
         self._closed = False
@@ -54,7 +65,7 @@ class Container:
 
     def register(
         self,
-        abstract: type[T],
+        abstract: TypeForm[T],
         factory: Callable[[Container], Awaitable[T] | T],
         *,
         singleton: bool = True,
@@ -62,28 +73,30 @@ class Container:
     ) -> None:
         """Register a factory for an abstract type."""
         if abstract in self._registry:
-            log.warning("di.replaced", abstract=abstract.__name__)
+            log.warning("di.replaced", abstract=_type_name(abstract))
         self._registry[abstract] = (factory, singleton)
         if on_close is not None:
             self._closers.append(_make_closer(self, abstract, on_close))
 
     # --- Resolution API -----------------------------------------------------
 
-    async def get(self, abstract: type[T]) -> T:
+    async def get(self, abstract: TypeForm[T]) -> T:
+        # ``register`` only accepts a factory producing ``T`` for ``abstract``,
+        # so the stored instance is known to be a ``T`` — hence the casts.
         if self._closed:
-            raise RuntimeError(f"DI Container is closed; cannot resolve {abstract.__name__}")
+            raise RuntimeError(f"DI Container is closed; cannot resolve {_type_name(abstract)}")
         cached = self._registry_instances.get(abstract)
         if cached is not None:
-            return cached  # type: ignore[no-any-return]
+            return cast("T", cached)
         if abstract not in self._registry:
-            raise KeyError(f"DI Container has no factory for {abstract.__name__}. Register it in build_default_container or wire a test double.")
+            raise KeyError(f"DI Container has no factory for {_type_name(abstract)}. Register it in build_default_container or wire a test double.")
         factory, singleton = self._registry[abstract]
         instance = factory(self)
         if isinstance(instance, Awaitable):
             instance = await instance
         if singleton:
             self._registry_instances[abstract] = instance
-        return instance  # type: ignore[no-any-return]
+        return cast("T", instance)
 
     # --- Lifecycle ----------------------------------------------------------
 
@@ -110,11 +123,11 @@ class Container:
         await self.aclose()
 
 
-def _make_closer(container: Container, abstract: type, fn: Callable[[Any], Awaitable[None]]) -> Callable[[], Awaitable[None]]:
+def _make_closer[T](container: Container, abstract: TypeForm[T], fn: Callable[[T], Awaitable[None]]) -> Callable[[], Awaitable[None]]:
     async def closer() -> None:
         instance = container._registry_instances.get(abstract)
         if instance is not None:
-            await fn(instance)
+            await fn(cast("T", instance))
 
     return closer
 
@@ -130,12 +143,12 @@ def build_default_container() -> Container:
     container = Container()
 
     # Clock & IdGen — tiny no-deps ports default to real implementations.
-    class _UtcClock:
+    class _UtcClock(ports.ClockPort):
         def now(self) -> datetime:
             return datetime.now(UTC)
 
-    class _UUID4Gen:
-        def new(self):  # type: ignore[no-untyped-def]
+    class _UUID4Gen(ports.IdGenPort):
+        def new(self) -> UUID:
             return uuid4()
 
     container.register(ports.ClockPort, lambda _c: _UtcClock())
@@ -192,35 +205,35 @@ def build_default_container() -> Container:
     # holds, so writes in handlers are visible to route handlers.
     async def _user_repo(c: Container) -> ports.UserRepositoryPort:
         k = await c.get(Kernel)
-        return k._services["users"]  # type: ignore[no-any-return]
+        return cast("ports.UserRepositoryPort", k._services["users"])
 
     async def _conv_repo(c: Container) -> ports.ConversationRepositoryPort:
         k = await c.get(Kernel)
-        return k._services["conversations"]  # type: ignore[no-any-return]
+        return cast("ports.ConversationRepositoryPort", k._services["conversations"])
 
     async def _msg_repo(c: Container) -> ports.MessageRepositoryPort:
         k = await c.get(Kernel)
-        return k._services["messages"]  # type: ignore[no-any-return]
+        return cast("ports.MessageRepositoryPort", k._services["messages"])
 
     async def _mem_repo(c: Container) -> ports.MemoryRepositoryPort:
         k = await c.get(Kernel)
-        return k._services["memories"]  # type: ignore[no-any-return]
+        return cast("ports.MemoryRepositoryPort", k._services["memories"])
 
     async def _doc_repo(c: Container) -> ports.DocumentRepositoryPort:
         k = await c.get(Kernel)
-        return k._services["documents"]  # type: ignore[no-any-return]
+        return cast("ports.DocumentRepositoryPort", k._services["documents"])
 
     async def _te_repo(c: Container) -> ports.TaskExecutionRepositoryPort:
         k = await c.get(Kernel)
-        return k._services["task_executions"]  # type: ignore[no-any-return]
+        return cast("ports.TaskExecutionRepositoryPort", k._services["task_executions"])
 
     async def _art_repo(c: Container) -> ports.ArtifactRepositoryPort:
         k = await c.get(Kernel)
-        return k._services["artifacts"]  # type: ignore[no-any-return]
+        return cast("ports.ArtifactRepositoryPort", k._services["artifacts"])
 
     async def _ko_repo(c: Container) -> ports.KnowledgeObjectRepositoryPort:
         k = await c.get(Kernel)
-        return k._services["knowledge_objects"]  # type: ignore[no-any-return]
+        return cast("ports.KnowledgeObjectRepositoryPort", k._services["knowledge_objects"])
 
     container.register(ports.UserRepositoryPort, _user_repo)
     container.register(ports.ConversationRepositoryPort, _conv_repo)

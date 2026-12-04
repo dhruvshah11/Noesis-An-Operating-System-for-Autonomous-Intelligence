@@ -17,17 +17,21 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from sqlalchemy import create_engine, inspect
 
 from noesis.config import get_settings
+
+if TYPE_CHECKING:
+    from alembic.config import Config
 
 
 def _sync_url(url: str) -> str:
     return url.replace("+aiosqlite", "").replace("+asyncpg", "+psycopg").replace("+psycopg_async", "+psycopg")
 
 
-def _alembic_config():
+def _alembic_config() -> Config:
     from alembic.config import Config
 
     here = Path(__file__).resolve()

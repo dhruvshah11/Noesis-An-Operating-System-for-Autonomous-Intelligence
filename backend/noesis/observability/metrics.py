@@ -178,8 +178,10 @@ def snapshot_as_dict() -> dict[str, object]:
     }
     if not _PROM_INSTALLED:  # pragma: no cover - defensive path
         return snap
-    counters: dict[str, object] = {}
-    summaries: dict[str, object] = {}
+    # counters[metric][label_key] = total
+    counters: dict[str, dict[str, float]] = {}
+    # summaries[metric][label_key][suffix] = value  (suffix: sum | count | value)
+    summaries: dict[str, dict[str, dict[str, float]]] = {}
     with suppress(Exception):
         # Walk the default registry; samples are pre-aggregated
         for metric in _DEFAULT_REGISTRY.collect():
@@ -195,25 +197,20 @@ def snapshot_as_dict() -> dict[str, object]:
                 key_parts = [f"{k}={v}" for k, v in sorted(labels.items())]
                 key = ",".join(key_parts) or "*"
                 if is_counter_total:
-                    counters.setdefault(name, {})
-                    counters[name][key] = value  # type: ignore[index]
+                    counters.setdefault(name, {})[key] = value
                 elif is_created:
                     # skip _created timestamps: counters bucket already has
                     # the useful total; dropping keeps snapshots small.
                     pass
                 elif is_summary_tail:
-                    summaries.setdefault(name, {})
-                    summaries[name].setdefault(key, {})
                     suffix = sname.rsplit("_", 1)[-1]
-                    summaries[name][key][suffix] = value  # type: ignore[index]
+                    summaries.setdefault(name, {}).setdefault(key, {})[suffix] = value
                 elif mtype == "summary" and sname == name:
                     # Summary metric that has no explicit _sum/_count suffix
                     # (e.g., prometheus_client Summary samples without
                     # quantiles — fall back to bucketing it with a single
                     # "value" key under summaries[name][key]).
-                    summaries.setdefault(name, {})
-                    summaries[name].setdefault(key, {})
-                    summaries[name][key]["value"] = value  # type: ignore[index]
+                    summaries.setdefault(name, {}).setdefault(key, {})["value"] = value
     snap["counters"] = counters
     snap["summaries"] = summaries
     return snap

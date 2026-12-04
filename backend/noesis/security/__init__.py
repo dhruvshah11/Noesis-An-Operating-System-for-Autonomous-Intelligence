@@ -19,6 +19,7 @@ import base64
 import hashlib
 import hmac
 import html
+import importlib.util
 import json
 import re
 import secrets
@@ -28,30 +29,25 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from slowapi import Limiter
 
 # ---------------------------------------------------------------------------
 # Optional deps: passlib[bcrypt], slowapi (present in pyproject)
 # ---------------------------------------------------------------------------
 
 try:  # pragma: no cover - import branch
-    from passlib.context import CryptContext  # type: ignore[import-not-found]
+    from passlib.context import CryptContext
 
     _PASSLIB_OK = True
 except Exception:  # pragma: no cover - import branch
-    CryptContext = None  # type: ignore[assignment,misc]
+    CryptContext = None
     _PASSLIB_OK = False
 
-try:  # pragma: no cover - import branch
-    from slowapi import Limiter  # type: ignore[import-not-found]
-    from slowapi.util import get_remote_address  # type: ignore[import-not-found]
-
-    _SLOWAPI_OK = True
-except Exception:  # pragma: no cover - import branch
-    Limiter = None  # type: ignore[assignment,misc]
-    get_remote_address = None  # type: ignore[assignment,misc]
-    _SLOWAPI_OK = False
+_SLOWAPI_OK = importlib.util.find_spec("slowapi") is not None
 
 
 # ===========================================================================
@@ -84,7 +80,7 @@ class PasswordHasher:
             raise ValueError("password must be non-empty")
         if self._ctx is not None:
             try:
-                return self._ctx.hash(password)  # type: ignore[union-attr]
+                return str(self._ctx.hash(password))
             except ValueError:
                 # passlib/bcrypt refuses passwords > 72 bytes — switch to scrypt
                 # deterministically instead of truncating silently (NIST advice).
@@ -140,7 +136,7 @@ class PasswordHasher:
             return hmac.compare_digest(candidate, expected)
         if self._ctx is not None:
             try:
-                return bool(self._ctx.verify(password, hashed))  # type: ignore[union-attr]
+                return bool(self._ctx.verify(password, hashed))
             except Exception:
                 return False
         return False
@@ -150,7 +146,7 @@ class PasswordHasher:
             return True
         if self._ctx is not None and not hashed.startswith("$scrypt$"):
             try:
-                return bool(self._ctx.needs_update(hashed))  # type: ignore[union-attr]
+                return bool(self._ctx.needs_update(hashed))
             except Exception:
                 return True
         # scrypt: rehash if params or algo outdated
@@ -413,8 +409,8 @@ class InMemoryRateLimiter(RateLimitPort):
 class SlowapiRateLimiter(RateLimitPort):
     """Adapter that forwards to slowapi's Limiter.  Useful for production."""
 
-    def __init__(self, limiter) -> None:  # type: ignore[no-untyped-def]
-        if Limiter is None:
+    def __init__(self, limiter: Limiter) -> None:
+        if not _SLOWAPI_OK:
             raise RuntimeError("slowapi is not installed — use InMemoryRateLimiter instead")
         self._limiter = limiter
 

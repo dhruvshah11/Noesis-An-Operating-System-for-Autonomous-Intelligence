@@ -36,11 +36,12 @@ from .interrupts import (
     IrqAck,
     IrqHandler,
 )
-from .model_router import ModelProfile, ModelRouter, RoutingConstraint
+from .model_router import ModelProfile, ModelRouter, ModelSchedulingDecision, RoutingConstraint
 from .scheduler import Deadline, Priority, Scheduler, TaskHandle, TaskStatus
 
 if TYPE_CHECKING:  # pragma: no cover
     from collections.abc import Awaitable, Callable
+    from types import TracebackType
 
     from noesis.core.ports import ChatPort, EmbeddingPort
 
@@ -236,7 +237,12 @@ class Kernel:
         await self.start()
         return self
 
-    async def __aexit__(self, exc_type, exc, tb) -> None:
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
         await self.stop()
 
     async def start(self) -> None:
@@ -512,7 +518,7 @@ class Kernel:
 
     # ----------------------------------------------------------- Router
 
-    def route_model(self, constraint: RoutingConstraint, input_tokens: int = 0, output_tokens: int = 1024):
+    def route_model(self, constraint: RoutingConstraint, input_tokens: int = 0, output_tokens: int = 1024) -> ModelSchedulingDecision:
         return self._router.route(constraint=constraint, estimated_input_tokens=input_tokens, estimated_output_tokens=output_tokens)
 
     # ----------------------------------------------------------- Internals

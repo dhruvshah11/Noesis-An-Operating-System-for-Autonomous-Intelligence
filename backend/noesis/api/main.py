@@ -127,19 +127,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         run_timeout_s=settings.run_timeout_s,
     )
 
-    # Warm up downstream clients (first connection is expensive)
-    try:
-        from noesis.database.qdrant import get_qdrant
+    # Warm up the optional clients that are configured (first connection is
+    # expensive); unset QDRANT_URL / REDIS_URL means the service is disabled.
+    if settings.qdrant_url:
+        try:
+            from noesis.database.qdrant import get_qdrant
 
-        get_qdrant()
-    except Exception as exc:
-        log.warning("app.qdrant.warmup_failed", error=str(exc))
-    try:
-        from noesis.database.redis import get_redis
+            get_qdrant()
+        except Exception as exc:
+            log.warning("app.qdrant.warmup_failed", error=str(exc))
+    if settings.redis_url:
+        try:
+            from noesis.database.redis import get_redis
 
-        _ = get_redis()
-    except Exception as exc:
-        log.warning("app.redis.warmup_failed", error=str(exc))
+            _ = get_redis()
+        except Exception as exc:
+            log.warning("app.redis.warmup_failed", error=str(exc))
 
     async def _reprobe_llm() -> None:
         # Appliances (e.g. a Jetson) often start the API before the model has

@@ -33,14 +33,18 @@ from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
 try:  # httpx is in pyproject deps but keep import-time tolerant for dry-run
-    import httpx  # type: ignore[import-not-found]
+    import httpx
 except Exception:  # pragma: no cover - fallback socket stub
     httpx = None  # type: ignore[assignment]
 
 from noesis.kernel.capabilities import Capability, CapabilityOp, CapabilityToken, PermissionDenied
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from types import CodeType, ModuleType
+
+    from sqlalchemy.engine import Engine
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
 # ---------------------------------------------------------------------------
 # Domain models
@@ -207,12 +211,13 @@ class ToolRegistry:
 # ---------------------------------------------------------------------------
 
 
-def _require(args: Mapping[str, Any], key: str, t: type) -> Any:
+def _require[T](args: Mapping[str, Any], key: str, t: type[T] | tuple[type[T], ...]) -> T:
     if key not in args:
         raise ValueError(f"missing required arg '{key}'")
     v = args[key]
     if not isinstance(v, t):
-        raise ValueError(f"arg '{key}' must be {t.__name__}, got {type(v).__name__}")
+        expected = " or ".join(x.__name__ for x in t) if isinstance(t, tuple) else t.__name__
+        raise ValueError(f"arg '{key}' must be {expected}, got {type(v).__name__}")
     return v
 
 
@@ -493,10 +498,18 @@ class PythonSandboxTool(ToolPort):
             },
         }
 
-    def _safe_import(self, name: str, *rest, **_kw):
+    def _safe_import(
+        self,
+        name: str,
+        globals_: Mapping[str, object] | None = None,
+        locals_: Mapping[str, object] | None = None,
+        fromlist: Sequence[str] = (),
+        level: int = 0,
+    ) -> ModuleType:
+        """``__import__`` replacement for the sandbox (same positional signature)."""
         if name not in self._allowed_imports:
             raise ImportError(f"import not allowed: {name!r}")
-        return __import__(name, *rest, **_kw)
+        return __import__(name, globals_, locals_, fromlist, level)
 
     def _ast_check(self, node: ast.AST) -> None:
         for child in ast.walk(node):
@@ -543,7 +556,7 @@ class PythonSandboxTool(ToolPort):
         buf_err = io.StringIO()
         safe_builtins["print"] = lambda *a, **kw: print(*a, file=buf_out, **{k: v for k, v in kw.items() if k in {"sep", "end"}})
 
-        def run(code_obj, g, loc, result_bucket):
+        def run(code_obj: CodeType, g: dict[str, Any], loc: dict[str, Any], result_bucket: dict[str, Any]) -> None:
             try:
                 exec(code_obj, g, loc)
                 result_bucket["ok"] = True
@@ -1097,8 +1110,9 @@ class DBTool(ToolPort):
 
     _READ_ONLY = re.compile(r"^\s*(select|with|explain|pragma|show|values)\b", re.IGNORECASE)
 
-    def __init__(self, engine_factory) -> None:
-        """``engine_factory`` is a callable returning a SQLAlchemy ``AsyncEngine``.
+    def __init__(self, engine_factory: Callable[[], AsyncEngine | Engine | sqlite3.Connection]) -> None:
+        """``engine_factory`` is a callable returning a SQLAlchemy ``AsyncEngine``
+        (a sync ``Engine`` or a ``sqlite3.Connection`` also work, for tests).
 
         We accept a factory rather than an engine instance because the async
         engine must be constructed inside an event loop (and the registry is
@@ -1127,7 +1141,7 @@ class DBTool(ToolPort):
         }
 
     @staticmethod
-    async def _run_async(engine, sql, params, limit) -> ToolResult:
+    async def _run_async(engine: AsyncEngine, sql: str, params: Mapping[str, Any] | None, limit: int) -> ToolResult:
         from sqlalchemy import text  # local import so import-time doesn't require sqla
 
         buf = io.StringIO()
@@ -1159,12 +1173,14 @@ class DBTool(ToolPort):
         try:
             import asyncio
 
+            from sqlalchemy.ext.asyncio import AsyncEngine
+
             engine = self._engine_factory()
             # Support both: sync (sqlite3 test) engine and async engine.
-            if engine.__class__.__module__.startswith("sqlalchemy.ext.asyncio"):
+            if isinstance(engine, AsyncEngine):
                 return asyncio.run(self._run_async(engine, sql, params, limit))
             # Sync fallback (use stdlib sqlite3 directly for test env stability)
-            result: list[tuple[Any, ...]] = []
+            result: Sequence[Sequence[Any]] = []
             keys: list[str] = []
             if isinstance(engine, sqlite3.Connection):
                 cur = engine.execute(sql, dict(params) if params else ())
@@ -1175,9 +1191,9 @@ class DBTool(ToolPort):
                 from sqlalchemy import text as stext
 
                 with engine.connect() as conn:
-                    r = conn.execute(stext(sql), params or {})
-                    keys = list(r.keys())
-                    result = r.fetchmany(limit)
+                    res = conn.execute(stext(sql), params or {})
+                    keys = list(res.keys())
+                    result = res.fetchmany(limit)
                     conn.rollback()
             buf = io.StringIO()
             rows_out: list[dict[str, Any]] = []

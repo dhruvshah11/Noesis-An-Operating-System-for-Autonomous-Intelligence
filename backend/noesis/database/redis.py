@@ -37,6 +37,8 @@ def get_redis(settings: Settings | None = None) -> Redis:
     global _CLIENT
     if _CLIENT is None or _CLIENT.connection_pool is None:
         s = settings or get_settings()
+        if not s.redis_url:
+            raise RuntimeError("Redis is not configured: set REDIS_URL to enable it")
         _CLIENT = from_url(s.redis_url, decode_responses=False, socket_connect_timeout=5)
         log.info("redis.connected", url=s.redis_url)
     return _CLIENT
@@ -58,7 +60,12 @@ async def redis_pipeline(transaction: bool = True) -> AsyncIterator[Redis]:
 
 
 async def cache_get(key: str) -> bytes | None:
-    return await get_redis().get(key)
+    value = await get_redis().get(key)
+    # ``get_redis`` builds the client with ``decode_responses=False`` so this is
+    # ``bytes`` in practice; redis-py's annotations can't express that.
+    if isinstance(value, str):
+        return value.encode()
+    return value
 
 
 async def cache_set(key: str, value: bytes | str, ttl_seconds: int = 3600) -> None:

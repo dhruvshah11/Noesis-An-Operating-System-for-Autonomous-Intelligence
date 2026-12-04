@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import heapq
+import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
@@ -84,7 +85,7 @@ class Deadline:
         return (self.absolute - datetime.now(UTC)).total_seconds() * 1000
 
 
-class TaskStatus(StrEnum):  # type: ignore[misc]
+class TaskStatus(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
     BLOCKED = "blocked"
@@ -138,6 +139,25 @@ class SchedulerStats:
 
 TaskFn = Callable[..., Awaitable[Any]]
 
+# Run-queue entry: (-priority, -deadline_us, seq, task_id).  ``heapq`` is a
+# min-heap, so the highest priority, then the latest deadline, then the
+# earliest spawn (lowest seq) is popped first.
+_RunqEntry = tuple[int, int, int, UUID]
+
+
+@dataclass(frozen=True, slots=True)
+class _TaskJob:
+    """The coroutine function + arguments for a task (kept out of ``TaskState``)."""
+
+    fn: TaskFn
+    args: tuple[Any, ...]
+    kwargs: dict[str, Any]
+
+
+def _runq_entry(state: TaskState) -> _RunqEntry:
+    dl_us = int(state.deadline.absolute.timestamp() * 1_000_000) if state.deadline.absolute else 0
+    return (-int(state.priority), -dl_us, state._heap_seq, state.handle.id)
+
 
 class Scheduler:
     """Cooperative, fair-share, deadline-aware scheduler."""
@@ -155,8 +175,12 @@ class Scheduler:
         default_timeslice_s: float = DEFAULT_TIMESLICE_SEC,
         emit_irq: Callable[[Interrupt], Awaitable[None]] | None = None,
     ) -> None:
-        self._runq: list[tuple[int, int, UUID]] = []  # (-priority, -deadline_ts, seq) heap
+        self._runq: list[_RunqEntry] = []
         self._by_id: dict[UUID, TaskState] = {}
+        # Coroutine function + args per task.  Kept out of ``TaskState`` so the
+        # state stays fully serialisable for traces (and ``TaskState`` uses
+        # ``__slots__``, so it cannot carry ad-hoc attributes anyway).
+        self._jobs: dict[UUID, _TaskJob] = {}
         self._per_agent_pending: dict[str, set[UUID]] = defaultdict(set)
         self._default_timeslice_s = default_timeslice_s
         self._emit_irq = emit_irq
@@ -190,17 +214,12 @@ class Scheduler:
             deadline=deadline or Deadline(),
             created_at=datetime.now(UTC),
         )
-        # Attach the coroutine function lazily; it's not part of TaskState
-        # (keep TaskState fully serialisable for traces).
         self._by_id[state.handle.id] = state
+        self._jobs[state.handle.id] = _TaskJob(fn=fn, args=args, kwargs=kwargs or {})
         self._per_agent_pending[owner_agent_id].add(state.handle.id)
         self._seq += 1
         state._heap_seq = self._seq
-        dl_ts = int(state.deadline.absolute.timestamp() * 1000_000) if state.deadline.absolute else 0
-        heapq.heappush(self._runq, (-int(priority), -dl_ts, state._heap_seq, state.handle.id))
-        self._by_id[state.handle.id]._fn = fn  # type: ignore[attr-defined]
-        self._by_id[state.handle.id]._args = args  # type: ignore[attr-defined]
-        self._by_id[state.handle.id]._kwargs = kwargs or {}  # type: ignore[attr-defined]
+        heapq.heappush(self._runq, _runq_entry(state))
         log.debug("sched.spawned", task_id=str(state.handle.id), agent=owner_agent_id, priority=int(priority))
         return state.handle
 
@@ -209,8 +228,7 @@ class Scheduler:
         if state is None or state.status in {TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.CANCELLED}:
             return False
         state.status = TaskStatus.CANCELLED
-        if state.status == TaskStatus.RUNNING:
-            self._c_cancelled += 1
+        self._c_cancelled += 1
         return True
 
     def status_of(self, handle: TaskHandle) -> TaskState | None:
@@ -270,23 +288,17 @@ class Scheduler:
                 if not self._runq:
                     await asyncio.sleep(0.01)
                     continue
-                neg_prio, neg_dl, seq, tid = heapq.heappop(self._runq)
-                _ = (neg_prio, neg_dl, seq)
+                *_, tid = heapq.heappop(self._runq)
             state = self._by_id.get(tid)
-            if state is None or state.status in {TaskStatus.CANCELLED, TaskStatus.DONE, TaskStatus.FAILED}:
-                self._per_agent_pending[state.owner_agent_id].discard(tid) if state else None
+            job = self._jobs.get(tid)
+            if state is None or job is None or state.status in {TaskStatus.CANCELLED, TaskStatus.DONE, TaskStatus.FAILED}:
+                if state is not None:
+                    self._per_agent_pending[state.owner_agent_id].discard(tid)
+                self._jobs.pop(tid, None)
                 continue
-            if state.status != TaskStatus.QUEUED:
-                # A task being retried; re-enqueue at the back.
-                heapq.heappush(
-                    self._runq,
-                    (
-                        -int(state.priority),
-                        -(int(state.deadline.absolute.timestamp() * 1e6) if state.deadline.absolute else 0),
-                        state._heap_seq,
-                        state.handle.id,
-                    ),
-                )
+            if state.status not in {TaskStatus.QUEUED, TaskStatus.TIMESLICE}:
+                # Not runnable right now (e.g. BLOCKED); re-enqueue at the back.
+                heapq.heappush(self._runq, _runq_entry(state))
                 await asyncio.sleep(0.001)
                 continue
 
@@ -309,13 +321,10 @@ class Scheduler:
             state.status = TaskStatus.RUNNING
             state.started_at = datetime.now(UTC)
             try:
-                fn = state._fn
-                args = getattr(state, "_args", ())
-                kwargs = getattr(state, "_kwargs", {})
                 # Enforce the cooperative timeslice: cancel the inner task if
                 # it takes longer than ``timeslice_s``.  We use ``asyncio.wait_for``.
                 try:
-                    coro = fn(*args, **kwargs)
+                    coro = job.fn(*job.args, **job.kwargs)
                     start = time.perf_counter_ns()
                     result = await asyncio.wait_for(coro, timeout=self._default_timeslice_s)
                     state.cpu_ns += time.perf_counter_ns() - start
@@ -329,15 +338,7 @@ class Scheduler:
                     self._per_agent_pending[state.owner_agent_id].add(state.handle.id)
                     self._seq += 1
                     state._heap_seq = self._seq
-                    heapq.heappush(
-                        self._runq,
-                        (
-                            -int(state.priority),
-                            -(int(state.deadline.absolute.timestamp() * 1e6) if state.deadline.absolute else 0),
-                            state._heap_seq,
-                            state.handle.id,
-                        ),
-                    )
+                    heapq.heappush(self._runq, _runq_entry(state))
             except Exception as exc:
                 state.status = TaskStatus.FAILED
                 state.error = f"{type(exc).__name__}: {exc}"
@@ -352,9 +353,8 @@ class Scheduler:
                         )
                     )
             finally:
-                state.finished_at = state.finished_at or datetime.now(UTC)
-                self._per_agent_pending[state.owner_agent_id].discard(state.handle.id)
-
-
-# Import ``time`` lazily at the bottom to keep namespace clean for readers.
-import time
+                if state.status != TaskStatus.TIMESLICE:
+                    # Terminal: the task will not run again.
+                    state.finished_at = state.finished_at or datetime.now(UTC)
+                    self._per_agent_pending[state.owner_agent_id].discard(state.handle.id)
+                    self._jobs.pop(state.handle.id, None)

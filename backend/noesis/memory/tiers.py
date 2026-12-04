@@ -182,7 +182,7 @@ def _rank(entries: list[MemoryEntry], query: str | None) -> list[tuple[MemoryEnt
 class WorkingMemoryTier(MemoryTier):
     tier_name = "working"
 
-    def __init__(self, capacity: int = 256):
+    def __init__(self, capacity: int = 256) -> None:
         self._capacity = capacity
         self._lock = threading.RLock()
         self._data: OrderedDict[UUID, MemoryEntry] = OrderedDict()
@@ -210,7 +210,15 @@ class WorkingMemoryTier(MemoryTier):
         with self._lock:
             return self._data.pop(memory_id, None) is not None
 
-    def search(self, *, query=None, scope=None, scope_id=None, tags=None, top_k=10):
+    def search(
+        self,
+        *,
+        query: str | None = None,
+        scope: str | None = None,
+        scope_id: str | None = None,
+        tags: set[str] | None = None,
+        top_k: int = 10,
+    ) -> list[tuple[MemoryEntry, float]]:
         with self._lock:
             entries = _filter_entries(dict(self._data), scope=scope, scope_id=scope_id, tags=tags)
         return _rank(entries, query)[:top_k]
@@ -218,7 +226,7 @@ class WorkingMemoryTier(MemoryTier):
     def score(self, entry: MemoryEntry) -> float:
         return entry.score()
 
-    def summarize(self, *, scope=None, scope_id=None, max_chars=2000) -> str:
+    def summarize(self, *, scope: str | None = None, scope_id: str | None = None, max_chars: int = 2000) -> str:
         with self._lock:
             entries = _filter_entries(dict(self._data), scope=scope, scope_id=scope_id, tags=None)
         top = _rank(entries, query=None)[:10]
@@ -232,7 +240,7 @@ class WorkingMemoryTier(MemoryTier):
             used += len(line)
         return "\n".join(parts)
 
-    def prune(self, *, scope=None, scope_id=None, keep_top_k: int = 500) -> int:
+    def prune(self, *, scope: str | None = None, scope_id: str | None = None, keep_top_k: int = 500) -> int:
         with self._lock:
             entries = _filter_entries(dict(self._data), scope=scope, scope_id=scope_id, tags=None)
             ranked = sorted(entries, key=lambda e: e.score(), reverse=True)
@@ -273,7 +281,15 @@ class _InMemoryTier(MemoryTier):
         with self._lock:
             return self._data.pop(memory_id, None) is not None
 
-    def search(self, *, query=None, scope=None, scope_id=None, tags=None, top_k=10):
+    def search(
+        self,
+        *,
+        query: str | None = None,
+        scope: str | None = None,
+        scope_id: str | None = None,
+        tags: set[str] | None = None,
+        top_k: int = 10,
+    ) -> list[tuple[MemoryEntry, float]]:
         with self._lock:
             snapshot = dict(self._data)
         entries = _filter_entries(snapshot, scope=scope, scope_id=scope_id, tags=tags)
@@ -283,7 +299,7 @@ class _InMemoryTier(MemoryTier):
         return entry.score()
 
     # -- summarisation + pruning are uniform too -----------------------------
-    def summarize(self, *, scope=None, scope_id=None, max_chars=2000) -> str:
+    def summarize(self, *, scope: str | None = None, scope_id: str | None = None, max_chars: int = 2000) -> str:
         with self._lock:
             snapshot = dict(self._data)
         entries = _filter_entries(snapshot, scope=scope, scope_id=scope_id, tags=None)
@@ -298,7 +314,7 @@ class _InMemoryTier(MemoryTier):
             used += len(line)
         return "\n".join(parts)
 
-    def prune(self, *, scope=None, scope_id=None, keep_top_k: int = 500) -> int:
+    def prune(self, *, scope: str | None = None, scope_id: str | None = None, keep_top_k: int = 500) -> int:
         with self._lock:
             entries = _filter_entries(self._data, scope=scope, scope_id=scope_id, tags=None)
             ranked = sorted(entries, key=lambda e: e.score(), reverse=True)
@@ -331,7 +347,15 @@ class EpisodicMemoryTier(_InMemoryTier):
 
     tier_name = "episodic"
 
-    def search(self, *, query=None, scope=None, scope_id=None, tags=None, top_k=10):
+    def search(
+        self,
+        *,
+        query: str | None = None,
+        scope: str | None = None,
+        scope_id: str | None = None,
+        tags: set[str] | None = None,
+        top_k: int = 10,
+    ) -> list[tuple[MemoryEntry, float]]:
         results = super().search(query=query, scope=scope, scope_id=scope_id, tags=tags, top_k=top_k * 5)
         # Bias: episodic results prefer recency.  Re-rank with LIFO time-decay + any query hits.
         now = datetime.now(UTC)
@@ -357,7 +381,15 @@ class SemanticMemoryTier(_InMemoryTier):
 
     tier_name = "semantic"
 
-    def search(self, *, query=None, scope=None, scope_id=None, tags=None, top_k=10):
+    def search(
+        self,
+        *,
+        query: str | None = None,
+        scope: str | None = None,
+        scope_id: str | None = None,
+        tags: set[str] | None = None,
+        top_k: int = 10,
+    ) -> list[tuple[MemoryEntry, float]]:
         with self._lock:
             snapshot = dict(self._data)
         entries = _filter_entries(snapshot, scope=scope, scope_id=scope_id, tags=tags)

@@ -203,14 +203,9 @@ def doctor(
         val_secret = bool(secret_value)
         table.add_row(*_check(env_var, val_secret, secret_value if show_secrets and val_secret else ("<set>" if val_secret else "<missing>")))
 
-    table.add_row(
-        *_check(
-            "Vector store (Qdrant URL)",
-            bool(settings.qdrant_url),
-            str(settings.qdrant_url),
-        )
-    )
-    table.add_row(*_check("Redis URL", bool(settings.redis_url), settings.redis_url))
+    # Optional services: unset means disabled, which is a valid setup.
+    table.add_row(*_check("Vector store (Qdrant URL)", True, str(settings.qdrant_url) if settings.qdrant_url else "not configured (optional)"))
+    table.add_row(*_check("Redis URL", True, settings.redis_url or "not configured (optional)"))
 
     # --- Import checks
     imports_ok = True

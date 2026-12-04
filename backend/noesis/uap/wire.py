@@ -31,7 +31,7 @@ import hashlib
 import struct
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import orjson
@@ -49,6 +49,9 @@ from noesis.uap import (
     UAPSysCallReply,
     UAPTurn,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
 
 # ---------------------------------------------------------------------------
 # Normalisation helpers — make dicts match proto3 JSON expectations
@@ -193,7 +196,7 @@ def _enc_strs(tag: int, xs: list[str]) -> bytes:
     return b"".join(_enc_str(tag, s) for s in xs)
 
 
-def _enc_objs(tag: int, objs: list[BaseModel], enc_one) -> bytes:
+def _enc_objs[M: BaseModel](tag: int, objs: Sequence[M], enc_one: Callable[[M], bytes]) -> bytes:
     return b"".join(_enc_len(tag, enc_one(x)) for x in objs)
 
 
@@ -206,7 +209,7 @@ def _enc_map(tag: int, mapping: dict) -> bytes:
     return out
 
 
-def _enc_optional(tag: int, value: Any, enc) -> bytes:
+def _enc_optional[V](tag: int, value: V | None, enc: Callable[[int, V], bytes]) -> bytes:
     if value is None or value in {"", 0} or value is False:
         # Proto3: omit zero/empty scalars; encoders that emit them are also
         # accepted by the decoder, but the canonical form omits.
@@ -441,7 +444,8 @@ def _as_str(body: bytes) -> str:
 
 
 def _as_float(body: bytes) -> float:
-    return struct.unpack("<d", body[:8])[0]
+    value: float = struct.unpack("<d", body[:8])[0]
+    return value
 
 
 def _as_bool(body: bytes) -> bool:
