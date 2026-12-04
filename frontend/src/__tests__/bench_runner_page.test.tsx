@@ -4,6 +4,20 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 
+// Render pages as a signed-in admin (the real provider talks to the API).
+vi.mock("@/lib/auth", () => {
+  const auth = {
+    phase: "authenticated",
+    user: { sub: "u1", email: "admin@example.com", full_name: "Test Admin", is_admin: true, roles: ["admin", "user"] },
+    status: { auth_mode: "required", registration_open: false, has_users: true },
+    login: () => Promise.resolve(),
+    register: () => Promise.resolve(),
+    logout: () => undefined,
+    reload: () => Promise.resolve(),
+  };
+  return { useAuth: () => auth, useRequireAuth: () => auth, AuthProvider: ({ children }: { children: unknown }) => children };
+});
+
 import BenchmarkRunnerPage from "../../app/agents/benchmark/page";
 
 function renderWithQueryClient(ui: ReactElement): ReturnType<typeof render> {
@@ -65,6 +79,8 @@ describe("Benchmark Runner page (/agents/benchmark)", () => {
         ),
     );
 
+    // Local backend URL → the dev capability token is attached.
+    (globalThis.process as { env: Record<string, string | undefined> }).env.NEXT_PUBLIC_API_URL = "http://localhost:8000";
     renderWithQueryClient(<BenchmarkRunnerPage />);
 
     await user.type(screen.getByTestId("task-id-input"), "SE50-042");
@@ -72,8 +88,10 @@ describe("Benchmark Runner page (/agents/benchmark)", () => {
     await user.selectOptions(screen.getByTestId("model-select"), "deepseek-coder-v2:16b");
     await user.click(screen.getByTestId("run-button"));
 
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const call = fetchSpy.mock.calls.at(0);
+    // The shell also polls model status; pick out the benchmark request.
+    const benchCalls = fetchSpy.mock.calls.filter(([input]) => (typeof input === "string" ? input : input instanceof URL ? input.href : input.url).includes("/llm/benchmark"));
+    expect(benchCalls).toHaveLength(1);
+    const call = benchCalls.at(0);
     expect(call).toBeDefined();
     const firstArg = call?.[0];
     const init = call?.[1];
@@ -88,5 +106,6 @@ describe("Benchmark Runner page (/agents/benchmark)", () => {
     expect(headers.get("Accept")).toBe("application/json");
 
     fetchSpy.mockRestore();
+    delete (globalThis.process as { env: Record<string, string | undefined> }).env.NEXT_PUBLIC_API_URL;
   });
 });

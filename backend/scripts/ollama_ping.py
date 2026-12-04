@@ -175,10 +175,7 @@ def _print_human(result: dict[str, Any]) -> None:
         print("  ✗ DeepSeek model NOT installed")
 
     if not result["ok"]:
-        print(
-            f"\nRecommended model missing. Pull it with:\n"
-            f"  ollama pull {DEFAULT_MODEL_RECOMMENDED}"
-        )
+        print(f"\nRecommended model missing. Pull it with:\n  ollama pull {DEFAULT_MODEL_RECOMMENDED}")
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:

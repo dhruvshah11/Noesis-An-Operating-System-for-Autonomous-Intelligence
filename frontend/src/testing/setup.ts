@@ -22,6 +22,16 @@ if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
   });
 }
 
+// Pages and layout components use the App Router hooks; outside a mounted
+// Next.js app those throw, so tests get inert stand-ins.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), prefetch: vi.fn(), refresh: vi.fn() }),
+  usePathname: () => "/",
+  useSearchParams: () => new URLSearchParams(),
+  useParams: () => ({}),
+  redirect: vi.fn(),
+}));
+
 afterEach(() => {
   vi.clearAllMocks();
 });

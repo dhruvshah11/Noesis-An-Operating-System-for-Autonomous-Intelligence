@@ -67,6 +67,8 @@ class Conversation(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), index=True)
     title: Mapped[str] = mapped_column(String(512), default="Untitled conversation", nullable=False)
+    # status / agent / tags / preview / counters / owner live here.
+    metadata_json: Mapped[dict | None] = mapped_column(JSONB().with_variant(Text, "sqlite"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -170,6 +172,7 @@ class TaskExecution(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="SET NULL"), index=True)
     plan_step_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True, nullable=True)
     agent_type: Mapped[str] = mapped_column(String(32), nullable=False)  # planner/tool/reflection/...
     description: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -179,6 +182,27 @@ class TaskExecution(Base):
     duration_ms: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     error: Mapped[str | None] = mapped_column(Text)
     result_preview: Mapped[str | None] = mapped_column(Text)
+    metadata_json: Mapped[dict | None] = mapped_column(JSONB().with_variant(Text, "sqlite"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False, index=True)
 
     conversation: Mapped[Conversation | None] = relationship(back_populates="executions")
+
+
+class DocumentChunk(Base):
+    """One retrievable passage of an ingested document (+ optional embedding)."""
+
+    __tablename__ = "document_chunks"
+    __table_args__ = (Index("ix_chunks_user_doc", "user_id", "document_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    document_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    start_char: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    end_char: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # JSON list[float]; embedding_model records which model produced it so
+    # vectors from different models are never compared.
+    embedding_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)

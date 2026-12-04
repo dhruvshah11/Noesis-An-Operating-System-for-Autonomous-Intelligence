@@ -47,9 +47,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
 
+from noesis.api.auth import get_user
 from noesis.api.deps import RequestID, ok_envelope
 from noesis.core import ports
 from noesis.services import build_services_from_container
@@ -60,12 +61,10 @@ from noesis.types import (
     ConversationStatus,
     Document,
     ExecutionPlan,
-    Memory,
     Message,
     MessageRole,
     Page,
     PageParams,
-    TaskStatus,
 )
 
 router = APIRouter(tags=["v1.m5"])
@@ -80,7 +79,9 @@ router = APIRouter(tags=["v1.m5"])
 async def _get_container(request: Request):
     from noesis.core.di import build_default_container
 
-    c = getattr(request.app.state, "di_container", None)
+    # The lifespan stores the container (and its started kernel) on
+    # app.state.container; fall back to a lazily-built one only outside it.
+    c = getattr(request.app.state, "container", None) or getattr(request.app.state, "di_container", None)
     if c is None:
         c = build_default_container()
         request.app.state.di_container = c
@@ -113,8 +114,13 @@ async def get_te_repo(request: Request) -> ports.TaskExecutionRepositoryPort:
 
 
 async def get_services(request: Request):
+    services = getattr(request.app.state, "services", None)
+    if services is not None:
+        return services
     container = await _get_container(request)
-    return await build_services_from_container(container)
+    services = await build_services_from_container(container)
+    request.app.state.services = services
+    return services
 
 
 # ---------------------------------------------------------------------------
@@ -181,6 +187,15 @@ def _enrich_conversation(conv: Conversation, messages: list[Message] | None = No
 # ===========================================================================
 
 
+async def owned_conversation(request: Request, conversation_id: UUID) -> Conversation:
+    """Load a conversation the caller may access, else 404 (no existence leak)."""
+    repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
+    conv = await repo.get(conversation_id)
+    if conv is None or not get_user(request).can_access(conv.user_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Conversation {conversation_id} not found")
+    return conv
+
+
 @router.get("/conversations", response_model=APIEnvelope)
 async def list_conversations(
     request: Request,
@@ -192,7 +207,7 @@ async def list_conversations(
 ):
     repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
     msg_repo: ports.MessageRepositoryPort = await get_msg_repo(request)
-    page: Page[Conversation] = await repo.list(params)
+    page: Page[Conversation] = await repo.list_for_user(get_user(request).id, params)
     items: list[ConversationEnriched] = []
     for conv in page.items:
         msgs_page: Page[Message] = await msg_repo.list_for_conversation(conv.id, PageParams(cursor="", limit=20))
@@ -234,7 +249,7 @@ async def create_conversation(
     now = datetime.now(UTC)
     conv = Conversation(
         id=uuid4(),
-        user_id=body.user_id,
+        user_id=str(get_user(request).id),
         title=body.title,
         messages=[],
         created_at=now,
@@ -261,12 +276,9 @@ async def get_conversation(
     req_id: RequestID,
     conversation_id: UUID,
     include_messages: bool = Query(default=True),
-    limit_messages: int = Query(default=50, ge=1, le=500),
+    limit_messages: int = Query(default=200, ge=1, le=200),
 ):
-    repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
-    conv = await repo.get(conversation_id)
-    if conv is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Conversation {conversation_id} not found")
+    conv = await owned_conversation(request, conversation_id)
     msg_repo: ports.MessageRepositoryPort = await get_msg_repo(request)
     msgs = None
     if include_messages:
@@ -294,9 +306,7 @@ async def patch_conversation(
     body: ConversationPatchReq,
 ):
     repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
-    conv = await repo.get(conversation_id)
-    if conv is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Conversation {conversation_id} not found")
+    conv = await owned_conversation(request, conversation_id)
     if body.title is not None:
         conv.title = body.title
     if body.status is not None:
@@ -320,6 +330,7 @@ async def delete_conversation(
     conversation_id: UUID,
 ):
     repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
+    await owned_conversation(request, conversation_id)
     ok = await repo.delete(conversation_id)
     if not ok:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Conversation {conversation_id} not found")
@@ -333,6 +344,7 @@ async def list_messages(
     conversation_id: UUID,
     params: PageParams = Depends(_page_cursor_params),
 ):
+    await owned_conversation(request, conversation_id)
     repo: ports.MessageRepositoryPort = await get_msg_repo(request)
     page = await repo.list_for_conversation(conversation_id, params)
     data = [m.model_dump(mode="json") for m in page.items]
@@ -357,9 +369,7 @@ async def append_message(
     body: MessageCreateReq,
 ):
     conv_repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
-    conv = await conv_repo.get(conversation_id)
-    if conv is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Conversation {conversation_id} not found")
+    conv = await owned_conversation(request, conversation_id)
     msg_repo: ports.MessageRepositoryPort = await get_msg_repo(request)
     msg = Message(
         id=uuid4(),
@@ -399,57 +409,56 @@ class AgentManifest(BaseModel):
     report_type: str | None = None
 
 
-_BUILTIN_AGENTS: list[AgentManifest] = [
-    AgentManifest(
-        name="planner",
-        agent_type=AgentType.PLANNER.value,
-        description="Decompose a goal into a dependency-ordered ExecutionPlan (seeded deterministic).",
-        required_capabilities=["rag_search:*"],
-        report_type="PlannerReport",
-    ),
-    AgentManifest(
-        name="research",
-        agent_type=AgentType.RESEARCH.value,
-        description="Seed-URL-driven cross-source research report.",
-        required_capabilities=["tool_invoke:web_fetch"],
-        report_type="ResearchReport",
-    ),
-    AgentManifest(
-        name="coding",
-        agent_type=AgentType.CODING.value,
-        description="Instruction→patch-list alpha CodingAgent with dry-run diff.",
-        required_capabilities=["tool_invoke:files", "tool_invoke:shell"],
-        report_type="CodingPatchReport",
-    ),
-    AgentManifest(
-        name="reflection",
-        agent_type=AgentType.REFLECTION.value,
-        description="Mistake-detector + confidence scorer + replan recommender.",
-        required_capabilities=["memory_read:*"],
-        report_type="ReflectionReport",
-    ),
-    AgentManifest(
-        name="memory",
-        agent_type=AgentType.MEMORY.value,
-        description="Placeholder — 6-tier memory curator (M2).",
-        required_capabilities=["memory_write:*"],
-        report_type=None,
-    ),
-    AgentManifest(
-        name="rag",
-        agent_type=AgentType.RAG.value,
-        description="Placeholder — document/RAG ingestion agent (M2).",
-        required_capabilities=["rag_ingest:*"],
-        report_type=None,
-    ),
-    AgentManifest(
-        name="tool",
-        agent_type=AgentType.TOOL.value,
-        description="Placeholder — safe tool-invocation agent (M3).",
-        required_capabilities=["tool_invoke:*"],
-        report_type=None,
-    ),
-]
+_AGENT_DESCRIPTIONS: dict[AgentType, str] = {
+    AgentType.PLANNER: "Decomposes a goal into a dependency-ordered plan (LLM, or seeded deterministic fallback).",
+    AgentType.RESEARCH: "Answers research questions; fetches and cites URLs found in the goal.",
+    AgentType.CODING: "Writes complete files into the run workspace and iterates until its pytest suite passes.",
+    AgentType.MEMORY: "Recalls and stores long-term memory for the user/project.",
+    AgentType.RAG: "Retrieves passages from uploaded documents and answers with citations.",
+    AgentType.TOOL: "Chooses and invokes registered tools under the step's capability token.",
+    AgentType.REFLECTION: "Reviews combined results for errors, gaps and failing tools; recommends replans.",
+    AgentType.JUDGE: "Ranks candidate answers and picks a winner.",
+    AgentType.CRITIC: "Scores a draft on structure, clarity, citations, completeness and correctness.",
+    AgentType.EXECUTOR: "Final sign-off gate: signoff / replan / reject from plan health and critic score.",
+    AgentType.SUPERVISOR: "Builds a sub-task tree and accounts for the sub-tokens a fan-out would mint.",
+    AgentType.ORCHESTRATOR: "Declares fan-out workers and a join policy (all / any / majority).",
+}
+
+_REPORT_TYPES: dict[AgentType, str] = {
+    AgentType.PLANNER: "PlannerReport",
+    AgentType.RESEARCH: "ResearchReport",
+    AgentType.CODING: "CodingPatchReport",
+    AgentType.MEMORY: "MemoryReport",
+    AgentType.RAG: "RAGReport",
+    AgentType.TOOL: "ToolReport",
+    AgentType.REFLECTION: "ReflectionReport",
+    AgentType.JUDGE: "JudgeReport",
+    AgentType.CRITIC: "CriticReport",
+    AgentType.EXECUTOR: "ExecutorReport",
+    AgentType.SUPERVISOR: "SupervisorReport",
+    AgentType.ORCHESTRATOR: "OrchestratorReport",
+}
+
+
+def _builtin_agents() -> list[AgentManifest]:
+    from noesis.agents.core import AgentRoster
+
+    out: list[AgentManifest] = []
+    for at in AgentRoster.all_types():
+        cls = AgentRoster.registry()[at]
+        out.append(
+            AgentManifest(
+                name=at.value,
+                agent_type=at.value,
+                description=_AGENT_DESCRIPTIONS.get(at, ""),
+                required_capabilities=[f"{c.op.value}:{c.target}" for c in cls.required_capabilities],
+                report_type=_REPORT_TYPES.get(at),
+            )
+        )
+    return out
+
+
+_BUILTIN_AGENTS: list[AgentManifest] = _builtin_agents()
 
 
 @router.get("/agents", response_model=APIEnvelope)
@@ -471,38 +480,43 @@ async def invoke_agent(
     req_id: RequestID,
     body: AgentInvokeReq,
 ):
-    from noesis.agents.core import (
-        AgentRunContext,
-        CodingAgent,
-        PlannerAgent,
-        ReflectionAgent,
-        ResearchAgent,
-    )
-    from noesis.services import _default_tool_registry
-    from noesis.services.kernel_services import ALL_CAPABILITIES, mint_token
+    from noesis.agents.core import AgentRoster, AgentRunContext
+    from noesis.agents.llm import KernelLLM, KernelToolGateway
+    from noesis.services.kernel_services import MODEL_CAP, build_tool_registry, mint_token
 
-    agents = {
-        "planner": (PlannerAgent, PlannerAgent().required_capabilities),
-        "research": (ResearchAgent, ResearchAgent().required_capabilities),
-        "coding": (CodingAgent, CodingAgent().required_capabilities),
-        "reflection": (ReflectionAgent, ReflectionAgent().required_capabilities),
-    }
-    entry = agents.get(body.agent)
-    if entry is None:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown agent '{body.agent}'")
-    cls, caps = entry
-    instance = cls()
-    tools = _default_tool_registry()
-    token = mint_token(subject=f"api:{body.agent}", capabilities=tuple(caps), ttl_s=600)
-    ctx = AgentRunContext(
-        token=token,
-        capabilities=tuple(caps) or ALL_CAPABILITIES,
-        tools=tools,
-        request_id=req_id,
-    )
-    loop = asyncio.get_event_loop()
-    out = await loop.run_in_executor(None, instance.run, dict(body.state), ctx)
-    return ok_envelope(out, request_id=req_id)
+    try:
+        agent_type = AgentType(body.agent)
+    except ValueError:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown agent '{body.agent}'") from None
+    instance = AgentRoster.get(agent_type)
+    caps = tuple(instance.required_capabilities)
+    _planner, agent_svc = await get_services(request)
+    workspace = agent_svc.workspace_for(f"invoke-{agent_type.value}")
+    registry = build_tool_registry(workspace)
+    kernel = getattr(request.app.state, "kernel", None)
+    token = mint_token(subject=f"api:{body.agent}", capabilities=caps, ttl_s=600)
+    handle = None
+    llm = None
+    tools: Any = registry
+    if kernel is not None:
+        loop = asyncio.get_running_loop()
+        handle = kernel.spawn_agent(
+            agent_id=f"api-{agent_type.value}-{uuid4().hex[:6]}", agent_type=agent_type.value, capabilities=[*caps, MODEL_CAP]
+        )
+        kernel.bind_tools(handle, registry)
+        tools = KernelToolGateway(registry=registry, kernel=kernel, handle=handle, loop=loop)
+        if kernel.has_chat_port:
+            llm = KernelLLM(kernel=kernel, handle=handle, loop=loop, model=kernel.chat_model or "")
+    ctx = AgentRunContext(token=token, capabilities=caps, tools=tools, request_id=req_id, llm=llm)
+    try:
+        out = await asyncio.to_thread(instance.run, dict(body.state), ctx)
+    finally:
+        if handle is not None:
+            kernel.release_agent(handle)
+    out.pop("memory_agent", None)
+    usage = getattr(llm, "usage", None)
+    meta = {"llm_calls": getattr(usage, "calls", 0), "tokens_in": getattr(usage, "tokens_in", 0), "tokens_out": getattr(usage, "tokens_out", 0)}
+    return ok_envelope(out, request_id=req_id, meta=meta)
 
 
 # ===========================================================================
@@ -521,7 +535,7 @@ class PlanReq(BaseModel):
 @router.post("/runs/plan", response_model=APIEnvelope)
 async def plan_goal(request: Request, req_id: RequestID, body: PlanReq):
     _planner_svc, _agent_svc = await get_services(request)
-    report = _planner_svc.plan(body.goal, seed=body.seed, conversation_id=body.conversation_id)
+    report = await _planner_svc.plan_async(body.goal, seed=body.seed, conversation_id=body.conversation_id)
     data = report.model_dump(mode="json")
     return ok_envelope(data, request_id=req_id)
 
@@ -536,30 +550,16 @@ class ExecuteReq(BaseModel):
 
 @router.post("/runs/execute", response_model=APIEnvelope)
 async def execute_plan(request: Request, req_id: RequestID, body: ExecuteReq):
+    """Execute a plan synchronously (the request waits for the whole run).
+
+    For long LLM runs prefer ``POST /v1/runs`` + the SSE event stream.
+    """
     _planner_svc, agent_svc = await get_services(request)
     plan = ExecutionPlan.model_validate(body.plan)
-    run_id, results = await agent_svc.run_plan_async(plan, conversation_id=body.conversation_id, user_id=body.user_id)
-    data = {
-        "run_id": str(run_id),
-        "steps": [
-            {
-                "step_id": str(r.step_id),
-                "agent_type": r.agent_type,
-                "status": TaskStatus(r.status).name,
-                "status_code": r.status.value,
-                "duration_ms": r.duration_ms,
-                "tokens_in": r.tokens_in,
-                "tokens_out": r.tokens_out,
-                "cost_usd": r.cost_usd,
-                "result_preview": r.result_preview,
-                "report_type": r.report_type,
-                "report": r.report,
-                "error": r.error,
-            }
-            for r in results
-        ],
-    }
-    return ok_envelope(data, request_id=req_id)
+    if body.conversation_id is not None:
+        await owned_conversation(request, body.conversation_id)
+    outcome = await agent_svc.execute(plan, conversation_id=body.conversation_id, user_id=str(get_user(request).id))
+    return ok_envelope(outcome.to_dict(), request_id=req_id)
 
 
 @router.get("/runs/{run_id}/executions", response_model=APIEnvelope)
@@ -574,6 +574,9 @@ async def list_executions(
         page = await repo.list_for_run(run_id, params)
     except Exception:
         page = Page(items=[], total=0, next_cursor=None, has_more=False)
+    user = get_user(request)
+    if page.items and not user.can_access((page.items[0].metadata or {}).get("user_id")):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Run {run_id} not found")
     data = [te.model_dump(mode="json") for te in page.items]
     return ok_envelope(
         data,
@@ -583,8 +586,26 @@ async def list_executions(
 
 
 # ===========================================================================
-# 4. Documents
+# 4. Documents (knowledge base: parse -> chunk -> embed -> hybrid search)
 # ===========================================================================
+
+
+def _knowledge(request: Request):
+    kb = getattr(request.app.state, "knowledge", None)
+    if kb is None:
+        from noesis.services.knowledge import KnowledgeService
+
+        kb = KnowledgeService()
+        request.app.state.knowledge = kb
+    return kb
+
+
+async def owned_document(request: Request, document_id: UUID) -> Document:
+    repo: ports.DocumentRepositoryPort = await get_doc_repo(request)
+    doc = await repo.get(document_id)
+    if doc is None or not get_user(request).can_access(doc.user_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Document {document_id} not found")
+    return doc
 
 
 @router.get("/documents", response_model=APIEnvelope)
@@ -592,105 +613,101 @@ async def list_documents(
     request: Request,
     req_id: RequestID,
     params: PageParams = Depends(_page_cursor_params),
-    status: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
     search: str | None = Query(default=None),
 ):
-    repo: ports.DocumentRepositoryPort = await get_doc_repo(request)
-    page = await repo.list(params)
-    docs: list[Document] = page.items
-    if status:
-        docs = [d for d in docs if d.ingestion_status == status]
+    from sqlalchemy import select
+
+    from noesis.database.models import Document as ORMDocument
+    from noesis.database.sql import session_scope
+    from noesis.database.sql_repos import _document_to_dto
+
+    user = get_user(request)
+    async with session_scope() as s:
+        stmt = select(ORMDocument).where(ORMDocument.user_id == user.id).order_by(ORMDocument.created_at.desc()).limit(params.limit)
+        if status_filter:
+            stmt = stmt.where(ORMDocument.ingestion_status == status_filter)
+        docs = [_document_to_dto(d) for d in (await s.execute(stmt)).scalars()]
     if search:
         q = search.lower()
         docs = [d for d in docs if q in d.title.lower() or q in d.source_uri.lower()]
-    data = [d.model_dump(mode="json") for d in docs]
-    return ok_envelope(
-        data,
-        request_id=req_id,
-        meta={"limit": params.limit, "next_cursor": page.next_cursor, "total": page.total},
-    )
+    return ok_envelope([d.model_dump(mode="json") for d in docs], request_id=req_id, meta={"limit": params.limit, "total": len(docs)})
 
 
 class DocumentCreateReq(BaseModel):
+    """Add a document from pasted text."""
+
     model_config = ConfigDict(extra="forbid")
 
-    title: str = Field(min_length=1)
-    source_uri: str = Field(min_length=1)
-    mime_type: str = "application/octet-stream"
-    user_id: str | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    title: str = Field(min_length=1, max_length=1000)
+    content: str = Field(min_length=1, max_length=2_000_000)
+    source_uri: str | None = Field(default=None, max_length=2000)
 
 
-@router.post("/documents", response_model=APIEnvelope)
+@router.post("/documents", response_model=APIEnvelope, status_code=status.HTTP_201_CREATED)
 async def create_document(request: Request, req_id: RequestID, body: DocumentCreateReq):
-    repo: ports.DocumentRepositoryPort = await get_doc_repo(request)
-    doc = Document(
-        id=uuid4(),
-        user_id=body.user_id,
-        title=body.title,
-        source_uri=body.source_uri,
-        mime_type=body.mime_type,
-        byte_size=0,
-        chunk_count=0,
-        ingestion_status="pending",
-        metadata=body.metadata,
-        created_at=datetime.now(UTC),
-    )
-    saved = await repo.create(doc)
-    return ok_envelope(saved.model_dump(mode="json"), request_id=req_id)
+    doc = await _knowledge(request).ingest_text(user_id=get_user(request).id, title=body.title, text=body.content, source_uri=body.source_uri)
+    return ok_envelope(doc, request_id=req_id)
 
 
 @router.get("/documents/{document_id}", response_model=APIEnvelope)
 async def get_document(request: Request, req_id: RequestID, document_id: UUID):
-    repo: ports.DocumentRepositoryPort = await get_doc_repo(request)
-    doc = await repo.get(document_id)
-    if doc is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Document {document_id} not found")
-    return ok_envelope(doc.model_dump(mode="json"), request_id=req_id)
+    doc = await owned_document(request, document_id)
+    data = doc.model_dump(mode="json")
+    data["chunks"] = await _knowledge(request).document_chunks(document_id, limit=50)
+    return ok_envelope(data, request_id=req_id)
 
 
 @router.delete("/documents/{document_id}", response_model=APIEnvelope)
 async def delete_document(request: Request, req_id: RequestID, document_id: UUID):
-    repo: ports.DocumentRepositoryPort = await get_doc_repo(request)
-    ok = await repo.delete(document_id)
-    if not ok:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Document {document_id} not found")
-    return ok_envelope({"deleted": True}, request_id=req_id)
+    await owned_document(request, document_id)
+    ok = await _knowledge(request).delete_document(document_id)
+    return ok_envelope({"deleted": ok}, request_id=req_id)
 
 
-@router.post("/documents/upload", response_model=APIEnvelope)
+@router.post("/documents/upload", response_model=APIEnvelope, status_code=status.HTTP_201_CREATED)
 async def upload_document(
     request: Request,
     req_id: RequestID,
     file: UploadFile = File(...),
-    user_id: str | None = Form(default=None),
-    title: str | None = Form(default=None),
-    source_uri: str | None = Form(default=None),
 ):
-    repo: ports.DocumentRepositoryPort = await get_doc_repo(request)
-    raw = await file.read()
-    doc = Document(
-        id=uuid4(),
-        user_id=user_id,
-        title=title or file.filename or "Untitled upload",
-        source_uri=source_uri or f"upload://{req_id}/{file.filename or 'file'}",
-        mime_type=file.content_type or "application/octet-stream",
-        byte_size=len(raw),
-        chunk_count=0,
-        ingestion_status="processing",
-        metadata={"filename": file.filename, "uploaded_at": datetime.now(UTC).isoformat()},
-        created_at=datetime.now(UTC),
+    from noesis.services.knowledge import MAX_UPLOAD_BYTES
+
+    raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"file exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
+    if not raw:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "empty file")
+    try:
+        doc = await _knowledge(request).ingest_bytes(
+            user_id=get_user(request).id,
+            raw=raw,
+            filename=file.filename or "upload.txt",
+            mime_type=file.content_type,
+        )
+    except Exception as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"could not parse file: {exc}") from exc
+    return ok_envelope(doc, request_id=req_id)
+
+
+class DocumentSearchReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=2000)
+    k: int = Field(default=5, ge=1, le=50)
+    document_ids: list[UUID] = Field(default_factory=list)
+
+
+@router.post("/documents/search", response_model=APIEnvelope)
+async def search_documents(request: Request, req_id: RequestID, body: DocumentSearchReq):
+    hits = await _knowledge(request).search_documents(
+        user_id=get_user(request).id, query=body.query, k=body.k, document_ids=body.document_ids or None
     )
-    saved = await repo.create(doc)
-    # Simulate ingest completion (deterministic: after 1 step we're "ready").
-    saved.ingestion_status = "ready"
-    saved.chunk_count = max(1, len(raw) // 2048)
-    await repo.update(saved)
-    return ok_envelope(saved.model_dump(mode="json"), request_id=req_id)
+    return ok_envelope(hits, request_id=req_id, meta={"embeddings": _knowledge(request).embedding_model is not None})
 
 
 # ===========================================================================
-# 5. Memory
+# 5. Memory (long-term, per user)
 # ===========================================================================
 
 
@@ -698,21 +715,35 @@ async def upload_document(
 async def list_memory(
     request: Request,
     req_id: RequestID,
-    params: PageParams = Depends(_page_cursor_params),
     memory_type: str | None = Query(default=None),
-    min_importance: float = Query(default=0.0, ge=0.0, le=1.0),
+    limit: int = Query(default=100, ge=1, le=500),
 ):
-    repo: ports.MemoryRepositoryPort = await get_mem_repo(request)
-    page = await repo.list(params)
-    rows = [m for m in page.items if m.importance >= min_importance]
-    if memory_type:
-        rows = [m for m in rows if m.memory_type == memory_type]
-    data = [m.model_dump(mode="json") for m in rows]
-    return ok_envelope(
-        data,
-        request_id=req_id,
-        meta={"limit": params.limit, "next_cursor": page.next_cursor, "total": page.total},
+    rows = await _knowledge(request).list_memories(user_id=get_user(request).id, memory_type=memory_type, limit=limit)
+    return ok_envelope(rows, request_id=req_id, meta={"limit": limit, "total": len(rows)})
+
+
+class MemoryCreateReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(min_length=1, max_length=20_000)
+    memory_type: Literal["semantic", "episodic", "instruction", "project", "working"] = "semantic"
+    importance: float = Field(default=0.5, ge=0.0, le=1.0)
+
+
+@router.post("/memory", response_model=APIEnvelope, status_code=status.HTTP_201_CREATED)
+async def create_memory(request: Request, req_id: RequestID, body: MemoryCreateReq):
+    mem = await _knowledge(request).store_memory(
+        user_id=get_user(request).id, content=body.content, memory_type=body.memory_type, importance=body.importance
     )
+    return ok_envelope(mem, request_id=req_id)
+
+
+@router.delete("/memory/{memory_id}", response_model=APIEnvelope)
+async def delete_memory(request: Request, req_id: RequestID, memory_id: UUID):
+    ok = await _knowledge(request).delete_memory(user_id=get_user(request).id, memory_id=memory_id)
+    if not ok:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Memory {memory_id} not found")
+    return ok_envelope({"deleted": True}, request_id=req_id)
 
 
 class MemoryQueryReq(BaseModel):
@@ -726,64 +757,44 @@ class MemoryQueryReq(BaseModel):
 
 @router.post("/memory/query", response_model=APIEnvelope)
 async def query_memory(request: Request, req_id: RequestID, body: MemoryQueryReq):
-    repo: ports.MemoryRepositoryPort = await get_mem_repo(request)
-    page = await repo.list(PageParams(cursor="", limit=min(200, max(100, body.top_k * 5))))
-    qtokens = {t.lower() for t in body.content.split() if len(t) >= 3}
-    scored: list[tuple[Memory, float]] = []
-    for m in page.items:
-        if body.tiers and m.memory_type not in body.tiers:
-            continue
-        if m.importance < body.min_importance:
-            continue
-        mtokens = {t.lower() for t in (m.content + " " + (m.summary or "")).split() if len(t) >= 3}
-        overlap = len(qtokens & mtokens)
-        if qtokens:
-            denom = len(qtokens | mtokens) or 1
-            jaccard = overlap / denom if denom else 0.0
-        else:
-            jaccard = 0.0
-        score = jaccard + m.importance * 0.1
-        scored.append((m, score))
-    scored.sort(key=lambda x: x[1], reverse=True)
-    top = scored[: body.top_k]
-    data = [{**m.model_dump(mode="json"), "score": round(s, 4)} for m, s in top]
-    return ok_envelope(data, request_id=req_id)
+    hits = await _knowledge(request).search_memory(user_id=get_user(request).id, query=body.content, k=body.top_k, memory_types=body.tiers or None)
+    hits = [h for h in hits if float(h.get("importance") or 0.0) >= body.min_importance]
+    return ok_envelope(hits, request_id=req_id)
 
 
 class MemoryCompressReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    older_than_days: int = Field(default=30, ge=1, le=10 * 365)
+    older_than_days: int = Field(default=30, ge=0, le=10 * 365)
     tiers: list[str] = Field(default_factory=list)
 
 
 @router.post("/memory/compress", response_model=APIEnvelope)
-async def compress_memory(
-    request: Request,
-    req_id: RequestID,
-    body: MemoryCompressReq,
-):
-    repo: ports.MemoryRepositoryPort = await get_mem_repo(request)
-    page = await repo.list(PageParams(cursor="", limit=200))
+async def compress_memory(request: Request, req_id: RequestID, body: MemoryCompressReq):
+    """Mark old, rarely used memories compressed (content trimmed to its summary)."""
+    from sqlalchemy import select
+
+    from noesis.database.models import Memory as ORMMemory
+    from noesis.database.sql import session_scope
+
+    user = get_user(request)
     cutoff = datetime.now(UTC) - timedelta(days=body.older_than_days)
     updated: list[str] = []
-    for m in page.items:
-        if body.tiers and m.memory_type not in body.tiers:
-            continue
-        if m.created_at <= cutoff and not m.is_compressed:
-            m.is_compressed = True
-            m.summary = m.summary or m.content[:120]
-            try:
-                await repo.update(m)
+    async with session_scope() as s:
+        stmt = select(ORMMemory).where(ORMMemory.user_id == user.id, ORMMemory.is_compressed.is_(False))
+        if body.tiers:
+            stmt = stmt.where(ORMMemory.memory_type.in_(body.tiers))
+        for m in (await s.execute(stmt)).scalars():
+            created = m.created_at if m.created_at.tzinfo else m.created_at.replace(tzinfo=UTC)
+            if created <= cutoff and m.access_count <= 2:
+                m.summary = m.summary or m.content[:200]
+                m.content = m.summary
+                m.is_compressed = True
                 updated.append(str(m.id))
-            except Exception:
-                pass
-    return ok_envelope(
-        {"compressed_count": len(updated), "ids": updated[:200]},
-        request_id=req_id,
-    )
+    return ok_envelope({"compressed_count": len(updated), "ids": updated[:200]}, request_id=req_id)
 
 
+# ===========================================================================
 # ===========================================================================
 # 6. UAP Wire (M5.2)
 # ===========================================================================

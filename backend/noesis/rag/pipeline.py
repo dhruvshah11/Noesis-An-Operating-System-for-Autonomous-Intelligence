@@ -188,6 +188,57 @@ class CsvDocumentParser(DocumentParser):
         )
 
 
+# --- PDF / DOCX: optional deps (pypdf, python-docx ship in the base install) --
+
+
+class PdfDocumentParser(DocumentParser):
+    supported_mime_types = ("application/pdf",)
+    supported_extensions = (".pdf",)
+
+    def parse(self, raw: bytes, *, hint_filename: str | None = None) -> ParsedDocument:
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(raw))
+        pages = []
+        for i, page in enumerate(reader.pages, start=1):
+            text = (page.extract_text() or "").strip()
+            if text:
+                pages.append(f"[page {i}]\n{text}")
+        meta = reader.metadata or {}
+        title = str(getattr(meta, "title", None) or meta.get("/Title", "") or hint_filename or "(pdf document)")
+        return ParsedDocument(
+            title=title,
+            content="\n\n".join(pages),
+            mime_type="application/pdf",
+            source_url=hint_filename,
+            metadata={"pages": len(reader.pages)},
+        )
+
+
+class DocxDocumentParser(DocumentParser):
+    supported_mime_types = ("application/vnd.openxmlformats-officedocument.wordprocessingml.document",)
+    supported_extensions = (".docx",)
+
+    def parse(self, raw: bytes, *, hint_filename: str | None = None) -> ParsedDocument:
+        import docx
+
+        d = docx.Document(io.BytesIO(raw))
+        lines: list[str] = []
+        for para in d.paragraphs:
+            text = para.text.strip()
+            if not text:
+                continue
+            style = (para.style.name or "").lower() if para.style is not None else ""
+            lines.append(f"# {text}" if style.startswith("heading") else text)
+        for table in d.tables:
+            for row in table.rows:
+                cells = [c.text.strip() for c in row.cells]
+                if any(cells):
+                    lines.append(" | ".join(cells))
+        title = (d.core_properties.title or "").strip() or hint_filename or "(docx document)"
+        return ParsedDocument(title=title, content="\n".join(lines), mime_type=self.supported_mime_types[0], source_url=hint_filename)
+
+
 # --- Registry ----------------------------------------------------------------
 
 
@@ -199,6 +250,8 @@ class ParserRegistry:
             TextDocumentParser(),
             HtmlDocumentParser(),
             CsvDocumentParser(),
+            PdfDocumentParser(),
+            DocxDocumentParser(),
         ]
 
     def register(self, parser: DocumentParser) -> None:
@@ -459,6 +512,7 @@ __all__ = [
     "Citation",
     "CsvDocumentParser",
     "DocumentParser",
+    "DocxDocumentParser",
     "Fragment",
     "FragmentStore",
     "HtmlDocumentParser",
@@ -466,6 +520,7 @@ __all__ = [
     "IngestPipeline",
     "ParsedDocument",
     "ParserRegistry",
+    "PdfDocumentParser",
     "SearchResult",
     "TextDocumentParser",
 ]

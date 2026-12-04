@@ -92,6 +92,38 @@ async def lifespan(app: FastAPI):
     # Initialise SQL (auto-create tables in dev)
     await init_database(create_tables=settings.app_env == "development")
 
+    # Accounts: env-configured admin (or the local user in AUTH_MODE=disabled).
+    from noesis.api.auth import bootstrap_admin
+    from noesis.core import ports as _auth_ports
+
+    try:
+        await bootstrap_admin(await container.get(_auth_ports.UserRepositoryPort))
+    except Exception as exc:
+        log.warning("app.admin_bootstrap_failed", error=str(exc))
+
+    # Language model: probe per LLM_MODE and register on the kernel.
+    from noesis.services import build_services_from_container
+    from noesis.services.knowledge import KnowledgeService
+    from noesis.services.llm_setup import configure_llm
+    from noesis.services.runs import RunManager
+
+    knowledge = KnowledgeService()
+    kernel._services["knowledge"] = knowledge
+    app.state.knowledge = knowledge
+    app.state.llm_status = await configure_llm(kernel, settings)
+    planner_svc, agent_svc = await build_services_from_container(container)
+    app.state.services = (planner_svc, agent_svc)
+    from noesis.core import ports as _ports
+
+    app.state.runs = RunManager(
+        planner=planner_svc,
+        agents=agent_svc,
+        conversation_repo=await container.get(_ports.ConversationRepositoryPort),
+        message_repo=await container.get(_ports.MessageRepositoryPort),
+        max_concurrent=settings.max_concurrent_runs,
+        run_timeout_s=settings.run_timeout_s,
+    )
+
     # Warm up downstream clients (first connection is expensive)
     try:
         from noesis.database.qdrant import get_qdrant
@@ -106,6 +138,21 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         log.warning("app.redis.warmup_failed", error=str(exc))
 
+    async def _reprobe_llm() -> None:
+        # Appliances (e.g. a Jetson) often start the API before the model has
+        # finished downloading; keep checking until it is available.
+        while True:
+            await asyncio.sleep(settings.llm_reprobe_s)
+            status_now = getattr(app.state, "llm_status", {}) or {}
+            if settings.llm_mode != "auto" or (status_now.get("enabled") and (status_now.get("embeddings") or {}).get("enabled")):
+                continue
+            try:
+                app.state.llm_status = await configure_llm(kernel, settings)
+            except Exception as exc:  # pragma: no cover - best effort
+                log.warning("app.llm_reprobe_failed", error=str(exc))
+
+    reprobe_task = asyncio.create_task(_reprobe_llm(), name="noesis-llm-reprobe") if settings.llm_reprobe_s > 0 else None
+
     log.info(
         "app.started",
         port=settings.app_port,
@@ -117,6 +164,12 @@ async def lifespan(app: FastAPI):
     # Keep teardowns short (1-5s) with timeouts — TestClient shutdown on
     # Windows/IOCP must not hang forever, otherwise integration tests hang.
     log.info("app.shutdown")
+    if reprobe_task is not None:
+        reprobe_task.cancel()
+    try:
+        await asyncio.wait_for(app.state.runs.shutdown(), timeout=3)
+    except Exception as exc:  # pragma: no cover - best effort
+        log.warning("app.runs.shutdown_failed", error=str(exc))
     try:
         await asyncio.wait_for(plugin_manager.shutdown_all(), timeout=2)
     except Exception as exc:  # pragma: no cover - best effort
@@ -125,6 +178,18 @@ async def lifespan(app: FastAPI):
         await asyncio.wait_for(container.aclose(), timeout=2)
     except Exception as exc:  # pragma: no cover - best effort
         log.warning("app.container.close_failed", error=str(exc))
+    port = getattr(kernel, "_chat_port", None)
+    if port is not None and hasattr(port, "aclose"):
+        try:
+            await asyncio.wait_for(port.aclose(), timeout=2)
+        except Exception:  # pragma: no cover - best effort
+            pass
+    try:
+        from noesis.database.sql import dispose_engine
+
+        await asyncio.wait_for(dispose_engine(), timeout=2)
+    except Exception as exc:  # pragma: no cover - best effort
+        log.warning("app.db.dispose_failed", error=str(exc))
 
 
 def _validation_error_handler(request: Request, exc: RequestValidationError) -> Response:

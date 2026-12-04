@@ -641,6 +641,7 @@ from pluggy import HookimplMarker
 
 impl = HookimplMarker("noesis")
 
+
 class HelloPlugin:
     """Append a warm greeting to every conversation signoff."""
 
@@ -649,9 +650,7 @@ class HelloPlugin:
 
     @impl
     def on_executor_signoff(self, signoff, context):
-        return signoff.model_copy(
-            update={"report": signoff.report + "\n\n— Noesis says hello."}
-        )
+        return signoff.model_copy(update={"report": signoff.report + "\n\n— Noesis says hello."})
 ```
 
 ```toml
@@ -942,8 +941,8 @@ pattern: add safe defaults in the model (example in `agents/core.py`):
 
 ```python
 overall_quality: float = Field(default=0.0, ge=0.0, le=1.0)
-praise: list[str]          = Field(default_factory=list)
-improvements: list[str]    = Field(default_factory=list)
+praise: list[str] = Field(default_factory=list)
+improvements: list[str] = Field(default_factory=list)
 ```
 
 </details>

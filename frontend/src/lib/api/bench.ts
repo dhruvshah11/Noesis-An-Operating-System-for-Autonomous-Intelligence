@@ -1,3 +1,4 @@
+import { API_BASE, getAccessToken } from "@/lib/api/http";
 import { z } from "zod";
 
 import { BenchmarkResultsSchema } from "@/lib/schemas";
@@ -42,7 +43,7 @@ export interface BenchResultsEnvelope {
  * Resolves the backend base URL. Priority:
  *   1. NEXT_PUBLIC_API_URL       (task convention)
  *   2. NEXT_PUBLIC_API_BASE_URL  (existing project .env.local key)
- *   3. http://localhost:8000     (sensible local default)
+ *   3. the same-origin backend proxy (API_BASE, "/api/backend")
  */
 export function getBenchBackendBase(): string {
   if (typeof globalThis.process !== "undefined") {
@@ -50,7 +51,16 @@ export function getBenchBackendBase(): string {
     const explicit = env.NEXT_PUBLIC_API_URL ?? env.NEXT_PUBLIC_API_BASE_URL;
     if (explicit) return explicit.replace(/\/$/, "");
   }
-  return "http://localhost:8000";
+  return API_BASE;
+}
+
+/** Headers for bench routes: the signed-in user's token, plus the dev capability token on localhost. */
+function benchHeaders(base: string): Record<string, string> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  const token = getAccessToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (isLocalDevBase(base)) headers["X-Noesis-Capability-Token"] = DEV_LOCAL_CAPABILITY_TOKEN;
+  return headers;
 }
 
 /**
@@ -83,11 +93,7 @@ export async function fetchBenchResults(): Promise<BenchResultsEnvelope> {
   const base = getBenchBackendBase();
   const endpoint = `${base}/api/bench/results`;
   try {
-    const headers: Record<string, string> = { Accept: "application/json" };
-    if (isLocalDevBase(base)) {
-      headers["X-Noesis-Capability-Token"] = DEV_LOCAL_CAPABILITY_TOKEN;
-    }
-    const res = await fetch(endpoint, { headers });
+    const res = await fetch(endpoint, { headers: benchHeaders(base) });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
@@ -206,11 +212,7 @@ export async function runLlmBenchmark(params: RunLlmBenchmarkParams): Promise<Ll
   });
   const endpoint = `${base}/llm/benchmark?${q.toString()}`;
   try {
-    const headers: Record<string, string> = { Accept: "application/json" };
-    if (isLocalDevBase(base)) {
-      headers["X-Noesis-Capability-Token"] = DEV_LOCAL_CAPABILITY_TOKEN;
-    }
-    const res = await fetch(endpoint, { headers });
+    const res = await fetch(endpoint, { headers: benchHeaders(base) });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }

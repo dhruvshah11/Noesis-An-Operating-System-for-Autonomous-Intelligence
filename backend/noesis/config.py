@@ -45,15 +45,24 @@ def _parse_cors_list(v: Any) -> list[str]:
 class LLMSettings(BaseSettings):
     """Provider-agnostic LLM configuration knobs."""
 
-    default_provider: Literal["openai", "anthropic", "gemini", "ollama", "openrouter", "llamacpp"] = "openai"
+    # Laptop / Jetson first: a local Ollama model is the default backend.
+    # Point DEFAULT_PROVIDER at openai/anthropic/gemini/openrouter (with the
+    # matching API key) to use a hosted model instead.
+    default_provider: Literal["openai", "anthropic", "gemini", "ollama", "openrouter", "llamacpp"] = "ollama"
     fallback_provider: Literal["openai", "anthropic", "gemini", "ollama", "openrouter", "llamacpp"] = "ollama"
-    default_model: str = "gpt-4o-mini"
+    default_model: str = "qwen2.5-coder:7b"
     temperature: Annotated[float, Field(ge=0.0, le=2.0)] = 0.2
-    max_tokens: Annotated[int, Field(ge=1, le=1_000_000)] = 4096
-    embedding_provider: Literal["openai", "ollama"] = "openai"
-    embedding_model: str = "text-embedding-3-small"
-    embedding_dimensions: Annotated[int, Field(ge=64, le=16_384)] = 1536
-    timeout: Annotated[float, Field(ge=1.0, le=600.0)] = 120.0
+    max_tokens: Annotated[int, Field(ge=1, le=1_000_000)] = 2048
+    embedding_provider: Literal["openai", "ollama"] = "ollama"
+    embedding_model: str = "nomic-embed-text"
+    embedding_dimensions: Annotated[int, Field(ge=64, le=16_384)] = 768
+    timeout: Annotated[float, Field(ge=1.0, le=900.0)] = 300.0
+    # auto: use the model when it answers a startup probe, else heuristics.
+    # on:   always register the model (calls fail loudly if it is down).
+    # off:  never call a model — deterministic heuristic agents only.
+    llm_mode: Literal["auto", "on", "off"] = "auto"
+    # In auto mode, re-check an unavailable model every N seconds (0 = never).
+    llm_reprobe_s: Annotated[float, Field(ge=0.0, le=3600.0)] = 30.0
 
 
 class DatabaseSettings(BaseSettings):
@@ -100,6 +109,14 @@ class SecuritySettings(BaseSettings):
     jwt_expire_minutes: Annotated[int, Field(ge=1, le=525_600)] = 1440  # 24h
     rate_limit_per_minute: Annotated[int, Field(ge=1, le=10_000)] = 60
     claim_suites_hmac_secret: SecretStr = SecretStr("dev-only-insecure-secret-change-in-prod")
+    # required: every /v1 resource route needs a bearer token.
+    # disabled: single-user mode for a trusted local machine (never expose it).
+    auth_mode: Literal["required", "disabled"] = "required"
+    # Self-registration after the first (admin) account.
+    allow_registration: bool = False
+    # Optional unattended admin bootstrap (e.g. a Jetson appliance).
+    admin_email: str | None = None
+    admin_password: SecretStr | None = None
 
 
 class ProviderCredentials(BaseSettings):
@@ -146,6 +163,13 @@ class Settings(LLMSettings, DatabaseSettings, SecuritySettings, ProviderCredenti
     app_port: Annotated[int, Field(ge=1, le=65535)] = 8000
     debug: bool = False
     eval_root: str = "docs/eval"
+    # Each run gets its own sub-directory here; agents can only touch files
+    # inside it (FilesTool path-traversal guard).
+    workspace_root: str = "./var/workspace"
+    run_timeout_s: Annotated[float, Field(ge=10.0, le=24 * 3600.0)] = 1800.0
+    # One local model on one GPU: running generations in parallel only makes
+    # each slower.  Raise for hosted providers.
+    max_concurrent_runs: Annotated[int, Field(ge=1, le=64)] = 1
 
     # NB: declared as ``Any`` (not ``list[str]``) so pydantic-settings EnvSource
     # skips its automatic complex-type JSON parsing attempt, which would fail on

@@ -178,8 +178,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if not ping_result["ok"]:
             print(
-                "\n[run_w7_weekend] EXIT 2: --mode=adaptive requires qwen or deepseek installed.\n"
-                f"  Run: ollama pull {DEFAULT_MODEL_RECOMMENDED}\n",
+                f"\n[run_w7_weekend] EXIT 2: --mode=adaptive requires qwen or deepseek installed.\n  Run: ollama pull {DEFAULT_MODEL_RECOMMENDED}\n",
                 file=sys.stderr,
             )
             return 2

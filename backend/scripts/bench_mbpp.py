@@ -487,9 +487,16 @@ def main(argv: list[str] | None = None) -> int:
             all_durations.extend(task_durations.get(tid, []))
         avg_duration_ms = round(sum(all_durations) / len(all_durations), 2) if all_durations else 0
 
-        mbpp_bucket_rows.append([
-            bucket_label, difficulty_1_to_5, n_tasks, n_correct, pass_at_1_b, avg_duration_ms,
-        ])
+        mbpp_bucket_rows.append(
+            [
+                bucket_label,
+                difficulty_1_to_5,
+                n_tasks,
+                n_correct,
+                pass_at_1_b,
+                avg_duration_ms,
+            ]
+        )
 
     with open(mbpp_table5_path, "w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
@@ -500,6 +507,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         from noesis.benchmarks.stats import aggregate_run_and_write_json
+
         stats_result = aggregate_run_and_write_json(outdir=args.outdir)
         print(f"\n[stats] Wrote paper tables: {stats_result.get('tables_path')!r}")
     except Exception as exc:  # pragma: no cover - best-effort, harness shouldn't fail if stats fail

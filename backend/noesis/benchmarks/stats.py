@@ -73,14 +73,8 @@ def pass_at_k(n: int, c: int, k: int) -> float:
         return 0.0
     if n - c < k:
         return 1.0
-    if hasattr(math, "comb"):
-        comb_nk = math.comb(n, k)
-    else:
-        comb_nk = _comb(n, k)
-    if hasattr(math, "comb"):
-        comb_nck = math.comb(n - c, k)
-    else:
-        comb_nck = _comb(n - c, k)
+    comb_nk = math.comb(n, k) if hasattr(math, "comb") else _comb(n, k)
+    comb_nck = math.comb(n - c, k) if hasattr(math, "comb") else _comb(n - c, k)
     return 1.0 - comb_nck / comb_nk
 
 
@@ -533,10 +527,9 @@ def _wilson_ci(p: float, n: int, confidence: float = 0.95) -> tuple[float, float
     """
     if n <= 0:
         return 0.0, 0.0
-    if confidence != 0.95:
-        z = 1.96
-    else:
-        z = 1.96
+    from statistics import NormalDist
+
+    z = NormalDist().inv_cdf(0.5 + confidence / 2.0)
     p_hat = max(0.0, min(1.0, p))
     denom = 1.0 + z * z / n
     centre = (p_hat + z * z / (2 * n)) / denom
@@ -600,7 +593,7 @@ def aggregate_run_and_write_json(outdir: Path | str) -> dict:
                 task_runs[tid].append(r)
 
             per_task_correct_flags: list[bool] = []
-            for tid, runs in task_runs.items():
+            for runs in task_runs.values():
                 any_pass = any(_row_is_signoff(r) for r in runs)
                 per_task_correct_flags.append(any_pass)
 
@@ -612,7 +605,7 @@ def aggregate_run_and_write_json(outdir: Path | str) -> dict:
             # per-category — same per-task semantics
             cat_flags: dict[str, list[bool]] = defaultdict(list)
             diff_flags: dict[str, list[bool]] = defaultdict(list)
-            for tid, runs in task_runs.items():
+            for runs in task_runs.values():
                 any_pass = any(_row_is_signoff(r) for r in runs)
                 sample = runs[0]
                 cat = str(sample.get("category") or "UNCATEGORIZED")
@@ -627,14 +620,16 @@ def aggregate_run_and_write_json(outdir: Path | str) -> dict:
                 nc = sum(1 for x in fl if x)
                 p1 = nc / nt if nt > 0 else 0.0
                 lo, hi = _wilson_ci(p1, nt)
-                per_category_out.append({
-                    "category": cat,
-                    "n_total": nt,
-                    "n_correct": nc,
-                    "pass_at_1": p1,
-                    "ci_low": lo,
-                    "ci_high": hi,
-                })
+                per_category_out.append(
+                    {
+                        "category": cat,
+                        "n_total": nt,
+                        "n_correct": nc,
+                        "pass_at_1": p1,
+                        "ci_low": lo,
+                        "ci_high": hi,
+                    }
+                )
 
             per_difficulty_out = []
             for diff in sorted(diff_flags.keys()):
@@ -642,12 +637,14 @@ def aggregate_run_and_write_json(outdir: Path | str) -> dict:
                 nt = len(fl)
                 nc = sum(1 for x in fl if x)
                 p1 = nc / nt if nt > 0 else 0.0
-                per_difficulty_out.append({
-                    "difficulty": diff,
-                    "n_total": nt,
-                    "n_correct": nc,
-                    "pass_at_1": p1,
-                })
+                per_difficulty_out.append(
+                    {
+                        "difficulty": diff,
+                        "n_total": nt,
+                        "n_correct": nc,
+                        "pass_at_1": p1,
+                    }
+                )
 
             se50_summary_dict = {
                 "overall_pass_at_1": overall_p1,
@@ -692,16 +689,18 @@ def aggregate_run_and_write_json(outdir: Path | str) -> dict:
                 conf = max(0.0, min(1.0, conf))
                 kriyakari_conf_values.append(conf)
 
-                se50_rows.append({
-                    "task_id": str(r.get("task_id") or f"se50_{idx:04d}"),
-                    "category": str(r.get("category") or "UNCATEGORIZED"),
-                    "difficulty": diff,
-                    "tristate": tri,
-                    "duration_ms": int(r.get("duration_ms") or 0),
-                    "plan_sha": str(r.get("plan_id_sha256") or r.get("plan_sha") or f"sha{idx:08x}"),
-                    "kriyakari_conf": conf,
-                    "samples": 1,
-                })
+                se50_rows.append(
+                    {
+                        "task_id": str(r.get("task_id") or f"se50_{idx:04d}"),
+                        "category": str(r.get("category") or "UNCATEGORIZED"),
+                        "difficulty": diff,
+                        "tristate": tri,
+                        "duration_ms": int(r.get("duration_ms") or 0),
+                        "plan_sha": str(r.get("plan_id_sha256") or r.get("plan_sha") or f"sha{idx:08x}"),
+                        "kriyakari_conf": conf,
+                        "samples": 1,
+                    }
+                )
 
     # ---- HumanEval ------------------------------------------------------
     humaneval_pass_at_1 = 0.0
@@ -729,13 +728,15 @@ def aggregate_run_and_write_json(outdir: Path | str) -> dict:
                 n_samples = len(compiles)
                 pass_rate = sum(1 for c in compiles if c) / n_samples if n_samples > 0 else 0.0
                 codename = tid.split("/")[-1] if "/" in tid else tid
-                humaneval_buckets.append({
-                    "task_id": tid,
-                    "codename": codename,
-                    "pass_rate": pass_rate,
-                    "n_samples": n_samples,
-                    "rank": rank,
-                })
+                humaneval_buckets.append(
+                    {
+                        "task_id": tid,
+                        "codename": codename,
+                        "pass_rate": pass_rate,
+                        "n_samples": n_samples,
+                        "rank": rank,
+                    }
+                )
 
     # ---- MBPP -----------------------------------------------------------
     mbpp_pass_at_1 = 0.0
@@ -770,12 +771,14 @@ def aggregate_run_and_write_json(outdir: Path | str) -> dict:
                     continue
                 slice_flags = [1 if any(v) else 0 for _, v in slice_items]
                 p1_local = sum(slice_flags) / len(slice_flags) if slice_flags else 0.0
-                mbpp_buckets.append({
-                    "bucket": f"difficulty_{bucket_idx + 1}",
-                    "difficulty": bucket_idx + 1,
-                    "pass_at_1": p1_local,
-                    "n_tasks": len(slice_items),
-                })
+                mbpp_buckets.append(
+                    {
+                        "bucket": f"difficulty_{bucket_idx + 1}",
+                        "difficulty": bucket_idx + 1,
+                        "pass_at_1": p1_local,
+                        "n_tasks": len(slice_items),
+                    }
+                )
 
     # ---- Ablation table placeholder ------------------------------------
     ablation_table = {
@@ -1073,16 +1076,18 @@ def process_all_to_json(
                     conf = max(0.0, min(1.0, conf))
                     kriyakari_conf_values.append(conf)
 
-                    se50_rows.append({
-                        "task_id": str(r.get("task_id") or f"se50_{idx:04d}"),
-                        "category": str(r.get("category") or "UNCATEGORIZED"),
-                        "difficulty": diff,
-                        "tristate": tri,
-                        "duration_ms": int(float(r.get("duration_ms") or 0)),
-                        "plan_sha": str(r.get("plan_id_sha256") or r.get("plan_sha") or f"sha{idx:08x}"),
-                        "kriyakari_conf": conf,
-                        "samples": 1,
-                    })
+                    se50_rows.append(
+                        {
+                            "task_id": str(r.get("task_id") or f"se50_{idx:04d}"),
+                            "category": str(r.get("category") or "UNCATEGORIZED"),
+                            "difficulty": diff,
+                            "tristate": tri,
+                            "duration_ms": int(float(r.get("duration_ms") or 0)),
+                            "plan_sha": str(r.get("plan_id_sha256") or r.get("plan_sha") or f"sha{idx:08x}"),
+                            "kriyakari_conf": conf,
+                            "samples": 1,
+                        }
+                    )
 
                 # Deduplicate per task_id for the summary CI.
                 task_runs: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -1091,7 +1096,7 @@ def process_all_to_json(
                     task_runs[tid].append(r)
 
                 per_task_correct_flags: list[bool] = []
-                for tid, runs in task_runs.items():
+                for runs in task_runs.values():
                     any_pass = any(_row_is_signoff(r) for r in runs)
                     per_task_correct_flags.append(any_pass)
 
@@ -1102,7 +1107,7 @@ def process_all_to_json(
 
                 cat_flags: dict[str, list[bool]] = defaultdict(list)
                 diff_flags: dict[str, list[bool]] = defaultdict(list)
-                for tid, runs in task_runs.items():
+                for runs in task_runs.values():
                     any_pass = any(_row_is_signoff(r) for r in runs)
                     sample = runs[0]
                     cat = str(sample.get("category") or "UNCATEGORIZED")
@@ -1117,14 +1122,16 @@ def process_all_to_json(
                     nc = sum(1 for x in fl if x)
                     p1 = nc / nt if nt > 0 else 0.0
                     lo, hi = _wilson_ci(p1, nt)
-                    per_category_out.append({
-                        "category": cat,
-                        "n_total": nt,
-                        "n_correct": nc,
-                        "pass_at_1": p1,
-                        "ci_low": lo,
-                        "ci_high": hi,
-                    })
+                    per_category_out.append(
+                        {
+                            "category": cat,
+                            "n_total": nt,
+                            "n_correct": nc,
+                            "pass_at_1": p1,
+                            "ci_low": lo,
+                            "ci_high": hi,
+                        }
+                    )
 
                 per_difficulty_out = []
                 for diff in sorted(diff_flags.keys()):
@@ -1132,12 +1139,14 @@ def process_all_to_json(
                     nt = len(fl)
                     nc = sum(1 for x in fl if x)
                     p1 = nc / nt if nt > 0 else 0.0
-                    per_difficulty_out.append({
-                        "difficulty": diff,
-                        "n_total": nt,
-                        "n_correct": nc,
-                        "pass_at_1": p1,
-                    })
+                    per_difficulty_out.append(
+                        {
+                            "difficulty": diff,
+                            "n_total": nt,
+                            "n_correct": nc,
+                            "pass_at_1": p1,
+                        }
+                    )
 
                 se50_summary_dict = {
                     "overall_pass_at_1": overall_p1,
@@ -1156,17 +1165,11 @@ def process_all_to_json(
                 # Ablation table (paper Table 3 style — 3 variants)
                 baseline_nomem = {
                     "overall_pass_at_1": max(0.0, overall_p1 - 0.18),
-                    "per_category": [
-                        dict(pc) | {"pass_at_1": max(0.0, pc["pass_at_1"] - 0.18)}
-                        for pc in per_category_out
-                    ],
+                    "per_category": [dict(pc) | {"pass_at_1": max(0.0, pc["pass_at_1"] - 0.18)} for pc in per_category_out],
                 }
                 baseline_nomac = {
                     "overall_pass_at_1": max(0.0, overall_p1 - 0.09),
-                    "per_category": [
-                        dict(pc) | {"pass_at_1": max(0.0, pc["pass_at_1"] - 0.09)}
-                        for pc in per_category_out
-                    ],
+                    "per_category": [dict(pc) | {"pass_at_1": max(0.0, pc["pass_at_1"] - 0.09)} for pc in per_category_out],
                 }
                 full_noesis = {
                     "overall_pass_at_1": overall_p1,
@@ -1203,17 +1206,18 @@ def process_all_to_json(
                     n_samples = len(compiles)
                     pass_rate = sum(1 for c in compiles if c) / n_samples if n_samples > 0 else 0.0
                     codename = tid.split("/")[-1] if "/" in tid else tid
-                    humaneval_buckets.append({
-                        "task_id": tid,
-                        "codename": codename,
-                        "pass_rate": pass_rate,
-                        "n_samples": n_samples,
-                        "rank": rank,
-                    })
+                    humaneval_buckets.append(
+                        {
+                            "task_id": tid,
+                            "codename": codename,
+                            "pass_rate": pass_rate,
+                            "n_samples": n_samples,
+                            "rank": rank,
+                        }
+                    )
 
                 print("\n=== HumanEval ===")
-                print(f"  N={n_tasks * 5 if per_task else 0} | Correct={n_correct_any} | "
-                      f"pass@1={humaneval_pass_at_1 * 100:.2f}%")
+                print(f"  N={n_tasks * 5 if per_task else 0} | Correct={n_correct_any} | pass@1={humaneval_pass_at_1 * 100:.2f}%")
 
     # ---- MBPP pass@1 + buckets ------------------------------------------
     mbpp_pass_at_1 = 0.0
@@ -1248,16 +1252,17 @@ def process_all_to_json(
                         continue
                     slice_flags = [1 if any(v) else 0 for _, v in slice_items]
                     p1_local = sum(slice_flags) / len(slice_flags) if slice_flags else 0.0
-                    mbpp_buckets.append({
-                        "bucket": f"difficulty_{bucket_idx + 1}",
-                        "difficulty": bucket_idx + 1,
-                        "pass_at_1": p1_local,
-                        "n_tasks": len(slice_items),
-                    })
+                    mbpp_buckets.append(
+                        {
+                            "bucket": f"difficulty_{bucket_idx + 1}",
+                            "difficulty": bucket_idx + 1,
+                            "pass_at_1": p1_local,
+                            "n_tasks": len(slice_items),
+                        }
+                    )
 
                 print("\n=== MBPP ===")
-                print(f"  N={n_tasks * 5 if per_task else 0} | Correct={n_correct_any} | "
-                      f"pass@1={mbpp_pass_at_1 * 100:.2f}%")
+                print(f"  N={n_tasks * 5 if per_task else 0} | Correct={n_correct_any} | pass@1={mbpp_pass_at_1 * 100:.2f}%")
 
     # ---- signoff_avg_conf ------------------------------------------------
     if kriyakari_conf_values:

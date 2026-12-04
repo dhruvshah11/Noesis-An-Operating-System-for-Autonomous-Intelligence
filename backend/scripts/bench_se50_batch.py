@@ -509,6 +509,11 @@ def main(argv: list[str] | None = None) -> int:
 
     summary = {
         "harness": "bench_se50_batch",
+        # SE-50 has no reference tests: a "pass" is the system's own executor
+        # sign-off.  These numbers are a self-assessed sign-off rate, not
+        # functional correctness — use eval_codegen.py (HumanEval/MBPP) for that.
+        "metric_definition": "executor sign-off rate (self-assessed); not functional correctness",
+        "valid_as_functional_accuracy": False,
         "corpus": str(corpus_path),
         "mode": args.mode,
         "base_seed": args.seed,
@@ -536,7 +541,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         f"[bench_se50_batch] DONE: signoffs={summary['aggregates']['signoff_total']}/{len(rows)} "
-        f"pass@1={summary['aggregates']['pass_at_1']:.3f} csv={csv_path} summary={summary_path}"
+        f"self-assessed sign-off pass@1={summary['aggregates']['pass_at_1']:.3f} (not functional correctness) "
+        f"csv={csv_path} summary={summary_path}"
     )
 
     from noesis.benchmarks.stats import _wilson_ci
@@ -551,12 +557,22 @@ def main(argv: list[str] | None = None) -> int:
 
     with open(csv_a_path, "w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow([
-            "category", "difficulty", "n_total", "n_correct", "pass_at_1",
-            "ci95_low", "ci95_high", "avg_duration_ms", "min_duration_ms",
-            "max_duration_ms", "promotion_sum_total",
-        ])
-        for (cat, diff) in sorted_keys:
+        writer.writerow(
+            [
+                "category",
+                "difficulty",
+                "n_total",
+                "n_correct",
+                "pass_at_1",
+                "ci95_low",
+                "ci95_high",
+                "avg_duration_ms",
+                "min_duration_ms",
+                "max_duration_ms",
+                "promotion_sum_total",
+            ]
+        )
+        for cat, diff in sorted_keys:
             grp = groups_ab[(cat, diff)]
             passes = [it.pass_fail_heuristic for it in grp]
             n_total = len(grp)
@@ -575,11 +591,21 @@ def main(argv: list[str] | None = None) -> int:
                     promo_sum_total += sum(int(v) for v in pd.values())
                 except Exception:
                     pass
-            writer.writerow([
-                cat, diff, n_total, n_correct, round(p1, 6),
-                round(ci_lo, 6), round(ci_hi, 6), avg_dur, min_dur, max_dur,
-                promo_sum_total,
-            ])
+            writer.writerow(
+                [
+                    cat,
+                    diff,
+                    n_total,
+                    n_correct,
+                    round(p1, 6),
+                    round(ci_lo, 6),
+                    round(ci_hi, 6),
+                    avg_dur,
+                    min_dur,
+                    max_dur,
+                    promo_sum_total,
+                ]
+            )
     print(f"[paper_table] Wrote: se50_paper_table2.csv — {len(sorted_keys)} rows")
 
     csv_b_path = outdir / "se50_paper_table4_appendix_promotion_tiers.csv"
@@ -599,11 +625,18 @@ def main(argv: list[str] | None = None) -> int:
 
     with open(csv_b_path, "w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow([
-            "category", "n_tasks",
-            "avg_T1_working", "avg_T2_conversation", "avg_T3_user",
-            "avg_T4_project", "avg_T5_episodic", "avg_T6_semantic",
-        ])
+        writer.writerow(
+            [
+                "category",
+                "n_tasks",
+                "avg_T1_working",
+                "avg_T2_conversation",
+                "avg_T3_user",
+                "avg_T4_project",
+                "avg_T5_episodic",
+                "avg_T6_semantic",
+            ]
+        )
         for cat in sorted(groups_b.keys()):
             grp = groups_b[cat]
             unique_tasks = len({it.task_id for it in grp})
@@ -629,6 +662,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         from noesis.benchmarks.stats import aggregate_run_and_write_json
+
         stats_result = aggregate_run_and_write_json(outdir=args.outdir)
         print(f"\n[stats] Wrote paper tables: {stats_result.get('tables_path')!r}")
     except Exception as exc:  # pragma: no cover - best-effort, harness shouldn't fail if stats fail

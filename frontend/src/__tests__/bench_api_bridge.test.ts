@@ -25,11 +25,11 @@ describe("Bench API bridge (fetchBenchResults + getBenchBackendBase)", () => {
   });
 
   describe("getBenchBackendBase", () => {
-    it("defaults to http://localhost:8000 when both env vars are unset", () => {
+    it("defaults to the same-origin backend proxy when both env vars are unset", () => {
       const env = (globalThis.process as { env: Record<string, string | undefined> }).env;
       delete env.NEXT_PUBLIC_API_URL;
       delete env.NEXT_PUBLIC_API_BASE_URL;
-      expect(getBenchBackendBase()).toBe("http://localhost:8000");
+      expect(getBenchBackendBase()).toBe("/api/backend");
     });
 
     it("picks NEXT_PUBLIC_API_URL over NEXT_PUBLIC_API_BASE_URL", () => {

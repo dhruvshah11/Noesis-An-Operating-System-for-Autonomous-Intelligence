@@ -131,6 +131,12 @@ Demotion is similarly deterministic: on capacity pressure at tier $T_i$, the ent
 The C3 hierarchy is connected to the twelve agents via a memory bus implementing the gen_server behavior pattern from Erlang/OTP \cite{erlang2010armstrong}, ensuring that concurrent memory operations are serialized through a single supervised process with a typed message queue and a supervisor tree that restarts failed bus workers without corrupting tier state. This design, together with the B+-tree layout borrowed from 4.4BSD \cite{mckusick199644bsd} and the WiredTiger block-level checksumming inherited from MongoDB, gives C3 a formal analyzability profile comparable to classical caching hierarchies such as MESI \cite{mesi1984papamarcos}: because promotion and demotion are finite-state transitions with no hidden inputs, the entire memory system can be modeled as a finite automaton and subjected to invariant checking via model checking, a direction we intend to pursue in future work following the seL4 verification methodology.
 
 \section{Evaluation}
+% STATUS: UNVERIFIED. Tables T2--T5 and the numbers in this section were not produced by
+% any run in this repository. Regenerate with backend/scripts/eval_codegen.py
+% (procedure: docs/eval/README.md) before submission.
+\noindent\fbox{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\textbf{DRAFT --- unverified results.} The figures in this section are placeholders pending the corrected evaluation harness.}}
+\medskip
+
 \label{sec:evaluation}
 
 We evaluate Noesis across four benchmark suites, four LLM provider backends, and two statistical frameworks, reporting pass@k, McNemar significance, and Efron BCa bootstrap confidence intervals. Results are summarized in Tables \ref{tab:t2} through \ref{tab:t5}. Table \ref{tab:t2} reports Noesis-SE-50 corpus performance, Table \ref{tab:t3} reports SWE-bench Verified resolution rates, Table \ref{tab:t4} reports HumanEval+ pass@1 and pass@10, and Table \ref{tab:t5} reports MBPP+ difficulty-bucketed results.

@@ -1,322 +1,230 @@
 "use client";
 
-import { Suspense, useRef, useState } from "react";
-import type React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FilePlus, FileText, ShieldCheck, UploadCloud, X } from "lucide-react";
-import { formatDistanceToNow } from "date-fns";
+import { FileSearch, FileText, Search, Trash2, Upload, X } from "lucide-react";
+import { type FormEvent, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { ComponentType, SVGProps } from "react";
 
+import { Card, EmptyState, ErrorBox, PageHeader, Spinner, StatusPill, TextArea, TextInput } from "@/components/common";
 import { DashboardShell } from "@/components/layout/DashboardShell";
-import { buildMockDocuments, type Document } from "@/testing/mocks";
-import { listDocuments, uploadDocument } from "@/lib/api/endpoints";
-import { cn, formatNumber } from "@/lib/format";
+import { api } from "@/lib/api/client";
+import { errorMessage } from "@/lib/api/http";
+import type { DocumentInfo, SearchHit } from "@/lib/api/types";
+import { useAuth } from "@/lib/auth";
+import { cn, formatBytes, timeAgo } from "@/lib/format";
 
-function formatKb(kb: number): string {
-  if (kb >= 1024) return `${(kb / 1024).toFixed(1)} MB`;
-  return `${kb.toFixed(0)} KB`;
-}
+const ACCEPT = ".txt,.md,.markdown,.html,.htm,.csv,.tsv,.pdf,.docx";
 
-const TYPE_ICONS: Record<Document["type"], ComponentType<SVGProps<SVGSVGElement>>> = {
-  pdf: FileText,
-  md: FileText,
-  docx: FileText,
-  csv: FileText,
-  html: FileText,
-  txt: FileText,
-};
-
-const TYPE_TONE: Record<Document["type"], string> = {
-  pdf: "text-rose-600 bg-rose-50 dark:text-rose-300 dark:bg-rose-950/40",
-  md: "text-brand-600 bg-brand-50 dark:text-brand-300 dark:bg-brand-950/40",
-  docx: "text-blue-600 bg-blue-50 dark:text-blue-300 dark:bg-blue-950/40",
-  csv: "text-emerald-600 bg-emerald-50 dark:text-emerald-300 dark:bg-emerald-950/40",
-  html: "text-amber-600 bg-amber-50 dark:text-amber-300 dark:bg-amber-950/40",
-  txt: "text-ink-600 bg-ink-100 dark:text-ink-300 dark:bg-ink-900/60",
-};
-
-function statusChip(status: Document["status"]): React.JSX.Element {
-  const base = "chip";
-  switch (status) {
-    case "indexed":
-      return (
-        <span className={cn(base, "!border-emerald-300 !bg-emerald-50 dark:!border-emerald-800 dark:!bg-emerald-950/40 !text-emerald-700 dark:!text-emerald-200")}>
-          <ShieldCheck className="h-3 w-3" />
-          Indexed
-        </span>
-      );
-    case "processing":
-      return (
-        <span className={cn(base, "!border-brand-300 !bg-brand-50 dark:!border-brand-800 dark:!bg-brand-950/40 !text-brand-700 dark:!text-brand-200")}>
-          <span className="h-2 w-2 rounded-full bg-brand-500 animate-pulse" />
-          Processing
-        </span>
-      );
-    case "failed":
-      return (
-        <span className={cn(base, "!border-rose-300 !bg-rose-50 dark:!border-rose-800 dark:!bg-rose-950/40 !text-rose-700 dark:!text-rose-200")}>
-          Failed
-        </span>
-      );
-    case "queued":
-      return (
-        <span className={cn(base, "!border-amber-300 !bg-amber-50 dark:!border-amber-800 dark:!bg-amber-950/40 !text-amber-700 dark:!text-amber-200")}>
-          Queued
-        </span>
-      );
-  }
-}
-
-async function queryDocuments(): Promise<Document[]> {
-  const live = await listDocuments();
-  if (live.length > 0) return live;
-  await new Promise((r) => setTimeout(r, 1000));
-  return buildMockDocuments(7);
-}
-
-function DocumentsInner(): React.JSX.Element {
-  const queryClient = useQueryClient();
-  const { data: docs = buildMockDocuments(55), isFetching, isError } = useQuery({
-    queryKey: ["documents", "list"] as const,
-    queryFn: queryDocuments,
-    placeholderData: buildMockDocuments(55),
-    retry: 1,
-  });
-
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [dragOver, setDragOver] = useState(false);
-
-  const uploadMutation = useMutation({
-    mutationFn: (fd: FormData) => uploadDocument(fd),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["documents", "list"] });
-      toast.success("Document uploaded");
+function AddDocuments(): JSX.Element {
+  const qc = useQueryClient();
+  const input = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [title, setTitle] = useState("");
+  const [content, setContent] = useState("");
+  const upload = useMutation({
+    mutationFn: async (files: File[]) => {
+      const out: DocumentInfo[] = [];
+      for (const f of files) out.push(await api.uploadDocument(f));
+      return out;
     },
-    onError: async () => {
-      await new Promise((r) => setTimeout(r, 800));
-      void queryClient.invalidateQueries({ queryKey: ["documents", "list"] });
-      toast.success("Document uploaded (local mock)");
+    onSuccess: (docs) => {
+      const failed = docs.filter((d) => d.ingestion_status !== "ready");
+      if (failed.length) toast.warning(`${failed.length} file(s) had no extractable text`);
+      else toast.success(`Indexed ${docs.length} document(s)`, { description: docs.map((d) => `${d.title}: ${d.chunk_count} chunks`).join(" · ") });
+      void qc.invalidateQueries({ queryKey: ["documents"] });
     },
+    onError: (err) => toast.error("Upload failed", { description: errorMessage(err) }),
   });
-
-  const handleFiles = (fileList: FileList | null): void => {
-    if (!fileList || fileList.length === 0) return;
-    const fd = new FormData();
-    Array.from(fileList).forEach((f) => fd.append("files", f));
-    uploadMutation.mutate(fd);
+  const paste = useMutation({
+    mutationFn: () => api.createDocument(title.trim(), content),
+    onSuccess: (d) => {
+      toast.success(`Indexed “${d.title}”`, { description: `${d.chunk_count} chunks` });
+      setTitle("");
+      setContent("");
+      setPasteOpen(false);
+      void qc.invalidateQueries({ queryKey: ["documents"] });
+    },
+    onError: (err) => toast.error("Could not add text", { description: errorMessage(err) }),
+  });
+  const onFiles = (list: FileList | null): void => {
+    if (list?.length) upload.mutate(Array.from(list));
   };
-
-  const onDrop = (e: React.DragEvent<HTMLDivElement>): void => {
-    e.preventDefault();
-    setDragOver(false);
-    handleFiles(e.dataTransfer.files);
-  };
-
-  const counts = {
-    total: docs.length,
-    indexed: docs.filter((d) => d.status === "indexed").length,
-    processing: docs.filter((d) => d.status === "processing").length,
-    failed: docs.filter((d) => d.status === "failed").length,
-  };
-
   return (
-    <DashboardShell>
-      <header className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="text-xs uppercase tracking-[0.18em] text-brand-600 dark:text-brand-300 font-semibold">
-            Documents
-            {isFetching && (
-              <span className="ml-2 inline-flex items-center gap-1 text-brand-500 dark:text-brand-400">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-brand-500 dark:bg-brand-400" />
-                syncing
-              </span>
-            )}
-          </p>
-          <h1 className="text-2xl font-bold tracking-tight text-ink-950 dark:text-ink-50">
-            RAG corpus \u2014 upload, parse and status of ingested documents.
-          </h1>
-          {isError && (
-            <p className="mt-1 text-sm text-amber-700 dark:text-amber-300">
-              Backend unreachable \u2014 falling back to local mock data.
-            </p>
-          )}
-        </div>
-        <div className="mt-4 sm:mt-0 flex items-center gap-2">
-          <span className="chip">
-            {formatNumber(counts.indexed, 0)}/{formatNumber(counts.total, 0)} indexed
-          </span>
-          <span className="chip">
-            <span className="h-2 w-2 rounded-full bg-brand-500" /> {counts.processing} processing
-          </span>
-          {counts.failed > 0 && (
-            <span className="chip !text-rose-600 dark:!text-rose-300">
-              <span className="h-2 w-2 rounded-full bg-rose-500" /> {counts.failed} failed
-            </span>
-          )}
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept=".pdf,.md,.docx,.csv,.html,.txt"
-            className="hidden"
-            onChange={(e) => handleFiles(e.target.files)}
-          />
-          <button
-            type="button"
-            className="btn-primary"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploadMutation.isPending}
-          >
-            <UploadCloud className="h-4 w-4" />
-            {uploadMutation.isPending ? "Uploading\u2026" : "Upload"}
-          </button>
-        </div>
-      </header>
-
-      <section
+    <Card title="Add knowledge">
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          onFiles(e.dataTransfer.files);
+        }}
         className={cn(
-          "card p-6 flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between bg-gradient-to-br from-brand-500/10 via-transparent to-transparent animate-fade-in transition-all",
-          dragOver && "ring-2 ring-brand-500/60 border-brand-400/60 scale-[1.01]",
+          "flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed px-6 py-8 text-center transition",
+          dragging ? "border-brand-400 bg-brand-50/60 dark:bg-brand-950/30" : "border-ink-200 dark:border-ink-800",
         )}
-        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={onDrop}
       >
-        <div className="flex items-start gap-4">
-          <div className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-white dark:bg-ink-950/60 border border-brand-200/70 dark:border-brand-800/50 text-brand-600 dark:text-brand-300 shadow-soft">
-            <FilePlus className="h-6 w-6" aria-hidden />
-          </div>
-          <div>
-            <h2 className="text-sm font-semibold text-ink-950 dark:text-ink-50">Upload documents to AstraOS RAG</h2>
-            <p className="mt-1 text-sm text-ink-600 dark:text-ink-300 max-w-xl">
-              Drag and drop PDF, Markdown, DOCX, CSV, HTML or TXT files. Documents are chunked, embedded, and searchable across every agent run within minutes.
-            </p>
-            <div className="mt-2 flex flex-wrap gap-2 text-xs text-ink-500 dark:text-ink-400">
-              <span className="chip">PDF</span>
-              <span className="chip">MD</span>
-              <span className="chip">DOCX</span>
-              <span className="chip">CSV</span>
-              <span className="chip">HTML</span>
-              <span className="chip">TXT</span>
-            </div>
-          </div>
-        </div>
-        <button
-          type="button"
-          className="btn-primary sm:self-center shrink-0"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={uploadMutation.isPending}
-        >
-          <UploadCloud className="h-4 w-4" />
-          {uploadMutation.isPending ? "Uploading\u2026" : "Choose files"}
-        </button>
-        {uploadMutation.isPending && (
-          <button
-            type="button"
-            className="btn-ghost !p-2 sm:self-center shrink-0"
-            onClick={() => uploadMutation.reset()}
-            aria-label="Cancel upload"
-          >
-            <X className="h-4 w-4" />
+        <Upload className="h-6 w-6 text-ink-400" aria-hidden />
+        <p className="text-sm font-medium">{upload.isPending ? "Parsing and indexing…" : "Drop files here or choose files"}</p>
+        <p className="text-xs text-ink-500">PDF, DOCX, Markdown, text, HTML, CSV · up to 20 MB each</p>
+        <div className="mt-2 flex gap-2">
+          <button type="button" className="btn-primary" onClick={() => input.current?.click()} disabled={upload.isPending}>
+            Choose files
           </button>
-        )}
-      </section>
-
-      <section className="card overflow-hidden animate-fade-in">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="bg-ink-50 dark:bg-ink-900/50 text-ink-600 dark:text-ink-300">
-              <tr>
-                <th className="text-left font-medium px-4 py-3 text-xs whitespace-nowrap">Document</th>
-                <th className="text-left font-medium px-4 py-3 text-xs whitespace-nowrap">Type</th>
-                <th className="text-right font-medium px-4 py-3 text-xs whitespace-nowrap">Size</th>
-                <th className="text-right font-medium px-4 py-3 text-xs whitespace-nowrap">Chunks</th>
-                <th className="text-left font-medium px-4 py-3 text-xs whitespace-nowrap">Owner</th>
-                <th className="text-left font-medium px-4 py-3 text-xs whitespace-nowrap">Status</th>
-                <th className="text-right font-medium px-4 py-3 text-xs whitespace-nowrap">Uploaded</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-ink-100 dark:divide-ink-800">
-              {docs.map((d) => {
-                const Icon = TYPE_ICONS[d.type];
-                return (
-                  <tr
-                    key={d.id}
-                    className="hover:bg-ink-50/60 dark:hover:bg-ink-900/30 transition"
-                  >
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div
-                          className={cn(
-                            "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg",
-                            TYPE_TONE[d.type],
-                          )}
-                        >
-                          <Icon className="h-4 w-4" aria-hidden />
-                        </div>
-                        <div className="min-w-0">
-                          <p className="font-medium text-ink-900 dark:text-ink-100 truncate">{d.name}</p>
-                          <p className="text-xs text-ink-500 dark:text-ink-400 font-mono truncate">{d.id}</p>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 uppercase text-xs tracking-wide text-ink-500 dark:text-ink-400">{d.type}</td>
-                    <td className="px-4 py-3 text-right tabular-nums text-ink-700 dark:text-ink-200">{formatKb(d.size_kb)}</td>
-                    <td className="px-4 py-3 text-right tabular-nums text-ink-700 dark:text-ink-200">
-                      {d.chunks === 0 ? "\u2014" : formatNumber(d.chunks, 0)}
-                    </td>
-                    <td className="px-4 py-3 text-ink-700 dark:text-ink-200">{d.owner}</td>
-                    <td className="px-4 py-3">{statusChip(d.status)}</td>
-                    <td className="px-4 py-3 text-right text-xs text-ink-500 dark:text-ink-400 whitespace-nowrap tabular-nums">
-                      {formatDistanceToNow(d.uploaded_at * 1000, { addSuffix: true })}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <button type="button" className="btn-ghost border border-ink-200 dark:border-ink-800" onClick={() => setPasteOpen((v) => !v)}>
+            Paste text
+          </button>
         </div>
-      </section>
-    </DashboardShell>
+        <input ref={input} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => onFiles(e.target.files)} aria-label="Upload documents" />
+      </div>
+      {pasteOpen ? (
+        <form
+          className="mt-4 space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (title.trim() && content.trim()) paste.mutate();
+          }}
+        >
+          <TextInput placeholder="Title" value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Document title" />
+          <TextArea rows={6} placeholder="Paste text…" value={content} onChange={(e) => setContent(e.target.value)} aria-label="Document text" />
+          <button type="submit" className="btn-primary" disabled={paste.isPending || !title.trim() || !content.trim()}>
+            {paste.isPending ? "Indexing…" : "Add"}
+          </button>
+        </form>
+      ) : null}
+    </Card>
   );
 }
 
-function DocumentsSuspenseFallback(): React.JSX.Element {
-  const docs = buildMockDocuments(55);
+function SearchBox(): JSX.Element {
+  const [q, setQ] = useState("");
+  const search = useMutation({ mutationFn: (query: string) => api.searchDocuments(query) });
+  const hits: SearchHit[] = search.data?.data ?? [];
+  const usesEmbeddings = Boolean((search.data?.meta as { embeddings?: boolean } | undefined)?.embeddings);
+  const onSubmit = (e: FormEvent): void => {
+    e.preventDefault();
+    if (q.trim()) search.mutate(q.trim());
+  };
+  return (
+    <Card title="Search your documents" actions={search.data ? <span className="text-xs text-ink-500">{usesEmbeddings ? "hybrid: BM25 + embeddings" : "BM25 keyword (no embedding model)"}</span> : null}>
+      <form onSubmit={onSubmit} className="flex gap-2">
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-400" aria-hidden />
+          <TextInput value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ask about your documents…" className="pl-9" aria-label="Search query" />
+        </div>
+        <button type="submit" className="btn-primary" disabled={search.isPending || !q.trim()}>
+          Search
+        </button>
+      </form>
+      <div className="mt-4 space-y-3">
+        {search.isPending ? <Spinner /> : null}
+        {search.isError ? <ErrorBox error={search.error} /> : null}
+        {search.isSuccess && hits.length === 0 ? <p className="text-sm text-ink-500">No passages matched.</p> : null}
+        {hits.map((h, i) => (
+          <article key={h.chunk_id} className="rounded-xl border border-ink-200 p-3 dark:border-ink-800">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-ink-500">
+              <span className="font-semibold text-ink-700 dark:text-ink-200">[{i + 1}] {h.document_title}</span>
+              <span>chunk {h.chunk_index + 1}</span>
+              <span>chars {h.start_char}–{h.end_char}</span>
+              <span className="ml-auto tabular-nums">score {h.score.toFixed(2)}{h.bm25_rank ? ` · bm25 #${h.bm25_rank}` : ""}{h.vector_rank ? ` · vec #${h.vector_rank}` : ""}</span>
+            </div>
+            <p className="mt-2 line-clamp-5 whitespace-pre-wrap text-sm">{h.text}</p>
+          </article>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+function DocumentDrawer({ id, onClose }: { readonly id: string; readonly onClose: () => void }): JSX.Element {
+  const q = useQuery({ queryKey: ["document", id], queryFn: () => api.getDocument(id) });
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-ink-950/50" onClick={onClose} role="dialog" aria-modal="true" aria-label="Document details">
+      <div className="h-full w-full max-w-xl overflow-y-auto bg-white p-6 shadow-card dark:bg-ink-950" onClick={(e) => e.stopPropagation()}>
+        <div className="mb-4 flex items-center gap-2">
+          <h2 className="min-w-0 flex-1 truncate text-lg font-semibold">{q.data?.title ?? "Document"}</h2>
+          <button type="button" className="btn-ghost !p-2" onClick={onClose} aria-label="Close"><X className="h-4 w-4" /></button>
+        </div>
+        {q.isLoading ? <Spinner /> : q.isError ? <ErrorBox error={q.error} /> : q.data ? (
+          <div className="space-y-3">
+            <p className="text-xs text-ink-500">
+              {q.data.mime_type} · {formatBytes(q.data.byte_size)} · {q.data.chunk_count} chunks · {q.data.metadata.embedded ? "embedded" : "keyword-indexed"}
+            </p>
+            {(q.data.chunks ?? []).map((c) => (
+              <div key={c.id} className="rounded-xl border border-ink-200 p-3 text-sm dark:border-ink-800">
+                <p className="mb-1 text-xs text-ink-500">Chunk {c.index + 1} · chars {c.start_char}–{c.end_char}</p>
+                <p className="whitespace-pre-wrap">{c.text}</p>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export default function DocumentsPage(): JSX.Element {
+  const { phase } = useAuth();
+  const qc = useQueryClient();
+  const docs = useQuery({ queryKey: ["documents"], queryFn: api.listDocuments, enabled: phase === "authenticated" });
+  const [open, setOpen] = useState<string | null>(null);
+  const del = useMutation({
+    mutationFn: (id: string) => api.deleteDocument(id),
+    onSuccess: () => {
+      toast.success("Document removed");
+      void qc.invalidateQueries({ queryKey: ["documents"] });
+    },
+    onError: (err) => toast.error("Delete failed", { description: errorMessage(err) }),
+  });
+
   return (
     <DashboardShell>
-      <header className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="text-xs uppercase tracking-[0.18em] text-brand-600 dark:text-brand-300 font-semibold">
-            Documents
-            <span className="ml-2 inline-flex items-center gap-1 text-brand-500 dark:text-brand-400">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-brand-500 dark:bg-brand-400" />
-              loading
-            </span>
-          </p>
-          <h1 className="text-2xl font-bold tracking-tight text-ink-950 dark:text-ink-50">
-            RAG corpus \u2014 upload, parse and status of ingested documents.
-          </h1>
+      <PageHeader eyebrow="Knowledge" title="Documents" description="Files you add are split into passages and indexed for the RAG agent. Answers cite the document and passage they came from. Documents are private to your account." />
+      <div className="grid gap-6 xl:grid-cols-2">
+        <AddDocuments />
+        <SearchBox />
+      </div>
+      <Card title={`Library${docs.data ? ` (${docs.data.length})` : ""}`} padded={false}>
+        <div className="px-5 pb-5">
+          {docs.isLoading ? (
+            <Spinner />
+          ) : docs.isError ? (
+            <ErrorBox error={docs.error} onRetry={() => void docs.refetch()} />
+          ) : (docs.data ?? []).length === 0 ? (
+            <EmptyState icon={<FileSearch className="h-6 w-6" />} title="No documents yet" hint="Add files above; then ask questions about them in a chat." />
+          ) : (
+            <ul className="divide-y divide-ink-100 dark:divide-ink-900">
+              {(docs.data ?? []).map((d) => (
+                <li key={d.id} className="group flex items-center gap-3 py-3">
+                  <FileText className="h-5 w-5 shrink-0 text-ink-400" aria-hidden />
+                  <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setOpen(d.id)}>
+                    <p className="truncate text-sm font-medium group-hover:text-brand-600 dark:group-hover:text-brand-300">{d.title}</p>
+                    <p className="truncate text-xs text-ink-500">
+                      {d.source_uri.replace(/^upload:\/\//, "")} · {formatBytes(d.byte_size)} · {d.chunk_count} chunks · {timeAgo(d.created_at)}
+                    </p>
+                  </button>
+                  <StatusPill status={d.ingestion_status} />
+                  <button
+                    type="button"
+                    className="btn-ghost !p-2 opacity-0 transition group-hover:opacity-100 focus:opacity-100"
+                    aria-label={`Delete ${d.title}`}
+                    onClick={() => {
+                      if (window.confirm(`Remove “${d.title}” and its passages?`)) del.mutate(d.id);
+                    }}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
-      </header>
-      <section className="card p-6 h-32 animate-pulse opacity-60 rounded-xl mb-4" />
-      <section className="card overflow-hidden animate-pulse opacity-60">
-        <div className="h-10 bg-ink-50 dark:bg-ink-900/50" />
-        <div className="divide-y divide-ink-100 dark:divide-ink-800">
-          {docs.slice(0, 5).map((d) => (
-            <div key={d.id} className="px-4 py-3 h-14" />
-          ))}
-        </div>
-      </section>
+      </Card>
+      {open ? <DocumentDrawer id={open} onClose={() => setOpen(null)} /> : null}
     </DashboardShell>
-  );
-}
-
-export default function DocumentsPage(): React.JSX.Element {
-  return (
-    <Suspense fallback={<DocumentsSuspenseFallback />}>
-      <DocumentsInner />
-    </Suspense>
   );
 }

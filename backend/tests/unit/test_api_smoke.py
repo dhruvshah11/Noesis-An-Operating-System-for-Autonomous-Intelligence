@@ -8,7 +8,10 @@ unhealthy — which is exactly what we assert.
 
 from __future__ import annotations
 
-from fastapi.testclient import TestClient
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from fastapi.testclient import TestClient
 
 
 def test_root_info_returns_basic_metadata(test_client: TestClient) -> None:
@@ -48,3 +51,12 @@ def test_validation_error_returns_envelope(test_client: TestClient) -> None:
     # with Pydantic query/body — add one as part of Milestone 1 tests.
     resp = test_client.get("/does-not-exist-12345")
     assert resp.status_code == 404
+
+
+def test_readyz_passes_without_redis_or_qdrant(test_client: TestClient) -> None:
+    resp = test_client.get("/v1/health/readyz")
+    assert resp.status_code == 200, resp.text
+    checks = resp.json()["data"]["checks"]
+    assert checks["sql"]["status"] == "pass" and checks["sql"]["required"] is True
+    assert checks["redis"]["required"] is False and checks["qdrant"]["required"] is False
+    assert checks["llm"]["status"] in {"pass", "degraded"}

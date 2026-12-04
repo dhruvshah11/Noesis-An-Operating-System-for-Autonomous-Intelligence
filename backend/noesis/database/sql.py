@@ -96,6 +96,14 @@ async def session_scope() -> AsyncIterator[AsyncSession]:
         await s.close()
 
 
+async def dispose_engine() -> None:
+    """Close every pooled connection and forget the singleton engine."""
+    global _engine, _session_factory
+    engine, _engine, _session_factory = _engine, None, None
+    if engine is not None:
+        await engine.dispose()
+
+
 async def init_database(*, create_tables: bool = True) -> None:
     """Create all schemas / tables + ensure filesystem directories exist.
 
@@ -128,4 +136,25 @@ async def init_database(*, create_tables: bool = True) -> None:
     if create_tables:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            # create_all() never alters existing tables; add columns that newer
+            # models declare so an old dev database keeps working.  Production
+            # schemas change through Alembic only.
+            await conn.run_sync(_add_missing_nullable_columns)
     log.info("db.initialised", create_tables=create_tables)
+
+
+def _add_missing_nullable_columns(sync_conn: Any) -> None:
+    from sqlalchemy import inspect
+
+    insp = inspect(sync_conn)
+    existing_tables = set(insp.get_table_names())
+    for table in Base.metadata.sorted_tables:
+        if table.name not in existing_tables:
+            continue
+        have = {c["name"] for c in insp.get_columns(table.name)}
+        for col in table.columns:
+            if col.name in have or not col.nullable:
+                continue
+            ddl_type = col.type.compile(dialect=sync_conn.dialect)
+            sync_conn.exec_driver_sql(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {ddl_type}')
+            log.info("db.column_added", table=table.name, column=col.name)

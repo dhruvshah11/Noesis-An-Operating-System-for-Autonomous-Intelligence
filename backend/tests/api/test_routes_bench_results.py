@@ -13,12 +13,15 @@ import hmac
 import json
 import time
 from hashlib import sha256
-from pathlib import Path
-
-import pytest
-from fastapi.testclient import TestClient
+from typing import TYPE_CHECKING
 
 from noesis.config import get_settings
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import pytest
+    from fastapi.testclient import TestClient
 
 
 def _b64url_encode(b: bytes) -> str:
@@ -67,13 +70,20 @@ def test_bench_results_get_200_shape(test_client: TestClient) -> None:
     assert body.get("data") is not None, "Envelope data must be present"
 
     data = body["data"]
-    required_top = {"se50", "se50_rows", "humaneval_pass_at_1", "humaneval_buckets",
-                    "mbpp_pass_at_1", "mbpp_buckets", "ablation_table", "signoff_avg_conf"}
+    required_top = {
+        "se50",
+        "se50_rows",
+        "humaneval_pass_at_1",
+        "humaneval_buckets",
+        "mbpp_pass_at_1",
+        "mbpp_buckets",
+        "ablation_table",
+        "signoff_avg_conf",
+    }
     assert required_top.issubset(data.keys()), f"Missing top-level keys: {required_top - set(data.keys())}"
 
     se50 = data["se50"]
-    required_se50 = {"overall_pass_at_1", "overall_ci_low", "overall_ci_high",
-                     "n_total", "n_correct", "per_category", "per_difficulty"}
+    required_se50 = {"overall_pass_at_1", "overall_ci_low", "overall_ci_high", "n_total", "n_correct", "per_category", "per_difficulty"}
     assert required_se50.issubset(se50.keys()), f"Missing se50 keys: {required_se50 - set(se50.keys())}"
     assert isinstance(se50["overall_pass_at_1"], float)
     assert 0.0 <= se50["overall_pass_at_1"] <= 1.0
@@ -157,8 +167,7 @@ def test_bench_results_schema_types_and_ranges(test_client: TestClient) -> None:
         assert 0.0 <= diff["pass_at_1"] <= 1.0
 
     for row in data["se50_rows"]:
-        for k in ("task_id", "category", "difficulty", "tristate",
-                  "duration_ms", "plan_sha", "kriyakari_conf"):
+        for k in ("task_id", "category", "difficulty", "tristate", "duration_ms", "plan_sha", "kriyakari_conf"):
             assert k in row, f"se50_row missing key '{k}'"
         assert isinstance(row["duration_ms"], int) and row["duration_ms"] >= 0
         assert 0.0 <= float(row["kriyakari_conf"]) <= 1.0
@@ -190,6 +199,7 @@ def test_bench_results_demo_mode_explicit(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setenv("EVAL_ROOT", str(empty_eval))
 
     from noesis.config import get_settings
+
     get_settings.cache_clear()
     assert get_settings().eval_root == str(empty_eval)
 

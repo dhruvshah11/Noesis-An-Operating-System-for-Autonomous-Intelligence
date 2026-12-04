@@ -110,6 +110,7 @@ class SysCallResult:
     trace_id: UUID = field(default_factory=uuid4)
     span_id: UUID = field(default_factory=uuid4)
     artifacts: dict[str, Any] = field(default_factory=dict)
+    denied: bool = False
 
 
 @dataclass(slots=True)
@@ -309,6 +310,49 @@ class Kernel:
         log.info("kernel.agent_spawned", agent_id=agent_id, agent_type=agent_type, run_id=str(run_id))
         return AgentHandle(agent_id=agent_id, run_id=run_id)
 
+    def bind_context(self, handle: AgentHandle, *, tools: Any = None, user_id: str | None = None) -> None:
+        """Attach the per-run tool registry and the acting user to an agent."""
+        ctx = self._agents.get((handle.agent_id, handle.run_id))
+        if ctx is None:
+            return
+        if tools is not None:
+            ctx.state["tool_registry"] = tools
+        if user_id is not None:
+            ctx.state["user_id"] = user_id
+
+    def bind_tools(self, handle: AgentHandle, registry: Any) -> None:
+        """Attach the tool registry that ``TOOL_INVOKE`` resolves for this agent.
+
+        Lets each run have its own workspace-scoped tools while the kernel
+        stays the single capability check point.
+        """
+        ctx = self._agents.get((handle.agent_id, handle.run_id))
+        if ctx is not None:
+            ctx.state["tool_registry"] = registry
+
+    def release_agent(self, handle: AgentHandle) -> None:
+        """Drop a finished agent from the capability table (idempotent).
+
+        Per-step agents are short-lived; without this the tables would grow by
+        one entry per executed step for the lifetime of the process.
+        """
+        key = (handle.agent_id, handle.run_id)
+        ctx = self._agents.pop(key, None)
+        self._cap_table.pop(key, None)
+        if ctx is not None:
+            self._tokens.pop(ctx.token.id, None)
+            if not any(a == handle.agent_id for a, _ in self._agents):
+                self._allocator._agent_quotas.pop(handle.agent_id, None)
+
+    @property
+    def has_chat_port(self) -> bool:
+        return self._chat_port is not None
+
+    @property
+    def chat_model(self) -> str | None:
+        port = self._chat_port
+        return getattr(port, "model", None) if port is not None else None
+
     # ----------------------------------------------------------- Syscall surface
 
     async def syscall(
@@ -364,8 +408,9 @@ class Kernel:
                 latency_ms=round(latency_ms, 3),
                 trace_id=trace_id,
                 span_id=span_id,
+                denied=True,
             )
-            self._record_span(res, denied=True)
+            self._record_span(res, denied=True, agent_id=handle.agent_id, target=target)
             return res
 
         # Dispatch to the registered handler.
@@ -382,7 +427,7 @@ class Kernel:
         try:
             result = await handler(ctx, payload or {})
         except PermissionDenied as exc:
-            result = SysCallResult(syscall=call, success=False, error=str(exc))
+            result = SysCallResult(syscall=call, success=False, error=str(exc), denied=True)
         except Exception as exc:
             result = SysCallResult(
                 syscall=call,
@@ -394,7 +439,7 @@ class Kernel:
         result.latency_ms = round(latency_ms, 3)
         result.trace_id = trace_id
         result.span_id = span_id
-        self._record_span(result)
+        self._record_span(result, denied=result.denied, agent_id=handle.agent_id, target=target)
         return result
 
     # ----------------------------------------------------------- IRQ / Event delivery
@@ -534,7 +579,36 @@ class Kernel:
                 )
             return SysCallResult(SysCall.MEMORY_READ, success=True, payload={"items": []})
 
+        async def _h_rag_search(ctx: AgentContext, payload: dict[str, Any]) -> SysCallResult:
+            kb = self._services.get("knowledge")
+            if kb is None:
+                return SysCallResult(SysCall.RAG_SEARCH, success=False, error="knowledge service not installed")
+            hits = await kb.search_documents(user_id=ctx.state.get("user_id"), query=str(payload.get("query") or ""), k=int(payload.get("k") or 5))
+            return SysCallResult(SysCall.RAG_SEARCH, success=True, payload={"hits": hits})
+
+        async def _h_memory_search(ctx: AgentContext, payload: dict[str, Any]) -> SysCallResult:
+            kb = self._services.get("knowledge")
+            if kb is None:
+                return SysCallResult(SysCall.MEMORY_SEARCH, success=False, error="knowledge service not installed")
+            hits = await kb.search_memory(
+                user_id=ctx.state.get("user_id"),
+                query=str(payload.get("query") or ""),
+                k=int(payload.get("k") or 5),
+                memory_types=payload.get("types") or None,
+            )
+            return SysCallResult(SysCall.MEMORY_SEARCH, success=True, payload={"hits": hits})
+
         async def _h_memory_write(ctx: AgentContext, payload: dict[str, Any]) -> SysCallResult:
+            kb = self._services.get("knowledge")
+            if kb is not None and payload.get("content"):
+                mem = await kb.store_memory(
+                    user_id=ctx.state.get("user_id"),
+                    content=str(payload["content"]),
+                    memory_type=str(payload.get("memory_type") or "semantic"),
+                    importance=float(payload.get("importance") or 0.5),
+                    metadata={"source_agent": ctx.agent_type, "run_id": str(ctx.run_id)},
+                )
+                return SysCallResult(SysCall.MEMORY_WRITE, success=True, payload={"memory": mem})
             tokens = int(payload.get("tokens", 0))
             zone = (payload.get("zone") or "working").lower()
             from .allocators import MemoryZone
@@ -554,16 +628,22 @@ class Kernel:
             port = self._chat_port
             if port is None:
                 return SysCallResult(SysCall.MODEL_CHAT, success=False, error="No ChatPort installed in Kernel")
+            from noesis.types import ChatMessage
+
+            messages = [m if isinstance(m, ChatMessage) else ChatMessage.model_validate(m) for m in payload.get("messages", [])]
+            overrides = _chat_overrides(port, payload)
             response = await port.chat(
-                messages=payload.get("messages", []),
+                messages,
                 tools=payload.get("tools"),
                 tool_choice=payload.get("tool_choice"),
                 system_prompt=payload.get("system_prompt"),
+                **overrides,
             )
             return SysCallResult(
                 SysCall.MODEL_CHAT,
                 success=True,
                 payload={
+                    "model": response.model,
                     "content": response.content,
                     "tool_calls": response.tool_calls,
                     "usage": response.usage.model_dump() if hasattr(response.usage, "model_dump") else dict(response.usage),
@@ -608,12 +688,28 @@ class Kernel:
 
         async def _h_tool_invoke(ctx: AgentContext, payload: dict[str, Any]) -> SysCallResult:
             tool = payload.get("tool")
+            registry = ctx.state.get("tool_registry")
+            if registry is not None and tool in getattr(registry, "names", ()):
+                import time as _t
+
+                started = _t.perf_counter()
+                # Capability already checked above against the cap table, so the
+                # registry is invoked without a second token check.
+                result = await asyncio.to_thread(registry.invoke, tool, dict(payload.get("args") or {}))
+                return SysCallResult(
+                    SysCall.TOOL_INVOKE,
+                    success=True,
+                    payload={"result": result},
+                    latency_ms=round((_t.perf_counter() - started) * 1000, 3),
+                )
             if not tool or tool not in self._tool_dispatch:
                 return SysCallResult(SysCall.TOOL_INVOKE, success=False, error=f"Tool {tool!r} not registered")
+            import time as _time
+
             kwargs = dict(payload.get("args") or {})
-            start = __import__("time").perf_counter()
+            start = _time.perf_counter()
             result = await self._tool_dispatch[tool](**kwargs)
-            latency_ms = (__import__("time").perf_counter() - start) * 1000
+            latency_ms = (_time.perf_counter() - start) * 1000
             return SysCallResult(SysCall.TOOL_INVOKE, success=True, payload={"result": result}, latency_ms=round(latency_ms, 3))
 
         async def _h_clock(ctx: AgentContext, payload: dict[str, Any]) -> SysCallResult:
@@ -627,6 +723,8 @@ class Kernel:
 
         self._handlers[SysCall.MEMORY_READ] = _h_memory_read
         self._handlers[SysCall.MEMORY_WRITE] = _h_memory_write
+        self._handlers[SysCall.MEMORY_SEARCH] = _h_memory_search
+        self._handlers[SysCall.RAG_SEARCH] = _h_rag_search
         self._handlers[SysCall.MODEL_CHAT] = _h_model_chat
         self._handlers[SysCall.MODEL_ROUTE] = _h_model_route
         self._handlers[SysCall.TOOL_INVOKE] = _h_tool_invoke
@@ -760,12 +858,21 @@ class Kernel:
         for p in well_known:
             self.register_model_profile(p)
 
-    def _record_span(self, result: SysCallResult, *, denied: bool = False) -> None:
+    def _record_span(
+        self,
+        result: SysCallResult,
+        *,
+        denied: bool = False,
+        agent_id: str | None = None,
+        target: str | None = None,
+    ) -> None:
         self._span_records.append(
             {
                 "trace_id": str(result.trace_id),
                 "span_id": str(result.span_id),
                 "syscall": result.syscall.value,
+                "agent_id": agent_id,
+                "target": target,
                 "success": result.success and not denied,
                 "denied": denied,
                 "latency_ms": result.latency_ms,
@@ -839,6 +946,36 @@ class Kernel:
     def uptime_seconds(self) -> float | None:
         if self._started_at is None:
             return None
-        from datetime import UTC
-
         return (datetime.now(UTC) - self._started_at).total_seconds()
+
+
+def _chat_overrides(port: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    """Translate provider-neutral knobs (json_mode, max_tokens, temperature)."""
+    provider = str(getattr(port, "provider_id", "") or "")
+    if provider == "failover":  # FailoverProvider: shape overrides for the primary
+        provider = str(getattr(getattr(port, "_primary", None), "provider_id", "") or provider)
+    out: dict[str, Any] = {}
+    json_mode = bool(payload.get("json_mode"))
+    max_tokens = payload.get("max_tokens")
+    temperature = payload.get("temperature")
+    if provider == "ollama":
+        options: dict[str, Any] = {
+            "temperature": getattr(port, "temperature", 0.2) if temperature is None else float(temperature),
+            "num_predict": int(max_tokens) if max_tokens else int(getattr(port, "max_tokens", 2048)),
+        }
+        out["options"] = options
+        if json_mode:
+            out["format"] = "json"
+    elif provider in {"openai", "openrouter", "llamacpp"}:
+        if json_mode:
+            out["response_format"] = {"type": "json_object"}
+        if max_tokens:
+            out["max_tokens"] = int(max_tokens)
+        if temperature is not None:
+            out["temperature"] = float(temperature)
+    elif provider in {"anthropic", "gemini"}:
+        if max_tokens:
+            out["max_tokens"] = int(max_tokens)
+        if temperature is not None:
+            out["temperature"] = float(temperature)
+    return out
