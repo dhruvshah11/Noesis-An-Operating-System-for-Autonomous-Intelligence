@@ -303,9 +303,11 @@ async def get_bench_results(
         try:
             se50_csv, he_csv, mbpp_csv, outdir = _auto_detect_result_dirs(eval_root)
             if outdir is not None and (se50_csv or he_csv or mbpp_csv):
-                from noesis.benchmarks.stats import aggregate_explicit_csvs_and_write_json
+                # Writes the schema ``_transform_tables_to_results`` reads
+                # (se50 / se50_rows / humaneval / mbpp / ablation / ...).
+                from noesis.benchmarks.stats import _cli_aggregate_runner
 
-                aggregate_explicit_csvs_and_write_json(
+                _cli_aggregate_runner(
                     se50_csv=str(se50_csv) if se50_csv else None,
                     humaneval_csv=str(he_csv) if he_csv else None,
                     mbpp_csv=str(mbpp_csv) if mbpp_csv else None,

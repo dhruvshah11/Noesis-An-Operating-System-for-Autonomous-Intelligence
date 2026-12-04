@@ -44,7 +44,7 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, UploadFile, status
@@ -67,6 +67,13 @@ from noesis.types import (
     PageParams,
 )
 
+if TYPE_CHECKING:
+    from typing_extensions import TypeForm
+
+    from noesis.core.di import Container
+    from noesis.services import AgentSvc, PlannerSvc
+    from noesis.services.knowledge import KnowledgeService
+
 router = APIRouter(tags=["v1.m5"])
 
 
@@ -76,19 +83,19 @@ router = APIRouter(tags=["v1.m5"])
 # ---------------------------------------------------------------------------
 
 
-async def _get_container(request: Request):
+async def _get_container(request: Request) -> Container:
     from noesis.core.di import build_default_container
 
     # The lifespan stores the container (and its started kernel) on
     # app.state.container; fall back to a lazily-built one only outside it.
-    c = getattr(request.app.state, "container", None) or getattr(request.app.state, "di_container", None)
+    c: Container | None = getattr(request.app.state, "container", None) or getattr(request.app.state, "di_container", None)
     if c is None:
         c = build_default_container()
         request.app.state.di_container = c
     return c
 
 
-async def _get_repo(request: Request, abstract):
+async def _get_repo[R](request: Request, abstract: TypeForm[R]) -> R:
     container = await _get_container(request)
     return await container.get(abstract)
 
@@ -113,8 +120,8 @@ async def get_te_repo(request: Request) -> ports.TaskExecutionRepositoryPort:
     return await _get_repo(request, ports.TaskExecutionRepositoryPort)
 
 
-async def get_services(request: Request):
-    services = getattr(request.app.state, "services", None)
+async def get_services(request: Request) -> tuple[PlannerSvc, AgentSvc]:
+    services: tuple[PlannerSvc, AgentSvc] | None = getattr(request.app.state, "services", None)
     if services is not None:
         return services
     container = await _get_container(request)
@@ -204,7 +211,7 @@ async def list_conversations(
     status: str | None = Query(default=None),
     agent: str | None = Query(default=None),
     search: str | None = Query(default=None),
-):
+) -> APIEnvelope[object]:
     repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
     msg_repo: ports.MessageRepositoryPort = await get_msg_repo(request)
     page: Page[Conversation] = await repo.list_for_user(get_user(request).id, params)
@@ -244,7 +251,7 @@ async def create_conversation(
     request: Request,
     req_id: RequestID,
     body: ConversationCreateReq,
-):
+) -> APIEnvelope[object]:
     repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
     now = datetime.now(UTC)
     conv = Conversation(
@@ -277,7 +284,7 @@ async def get_conversation(
     conversation_id: UUID,
     include_messages: bool = Query(default=True),
     limit_messages: int = Query(default=200, ge=1, le=200),
-):
+) -> APIEnvelope[object]:
     conv = await owned_conversation(request, conversation_id)
     msg_repo: ports.MessageRepositoryPort = await get_msg_repo(request)
     msgs = None
@@ -304,7 +311,7 @@ async def patch_conversation(
     req_id: RequestID,
     conversation_id: UUID,
     body: ConversationPatchReq,
-):
+) -> APIEnvelope[object]:
     repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
     conv = await owned_conversation(request, conversation_id)
     if body.title is not None:
@@ -328,7 +335,7 @@ async def delete_conversation(
     request: Request,
     req_id: RequestID,
     conversation_id: UUID,
-):
+) -> APIEnvelope[object]:
     repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
     await owned_conversation(request, conversation_id)
     ok = await repo.delete(conversation_id)
@@ -343,7 +350,7 @@ async def list_messages(
     req_id: RequestID,
     conversation_id: UUID,
     params: PageParams = Depends(_page_cursor_params),
-):
+) -> APIEnvelope[object]:
     await owned_conversation(request, conversation_id)
     repo: ports.MessageRepositoryPort = await get_msg_repo(request)
     page = await repo.list_for_conversation(conversation_id, params)
@@ -367,7 +374,7 @@ async def append_message(
     req_id: RequestID,
     conversation_id: UUID,
     body: MessageCreateReq,
-):
+) -> APIEnvelope[object]:
     conv_repo: ports.ConversationRepositoryPort = await get_conv_repo(request)
     conv = await owned_conversation(request, conversation_id)
     msg_repo: ports.MessageRepositoryPort = await get_msg_repo(request)
@@ -462,7 +469,7 @@ _BUILTIN_AGENTS: list[AgentManifest] = _builtin_agents()
 
 
 @router.get("/agents", response_model=APIEnvelope)
-async def list_agents(req_id: RequestID):
+async def list_agents(req_id: RequestID) -> APIEnvelope[object]:
     data = [a.model_dump(mode="json") for a in _BUILTIN_AGENTS]
     return ok_envelope(data, request_id=req_id)
 
@@ -479,7 +486,7 @@ async def invoke_agent(
     request: Request,
     req_id: RequestID,
     body: AgentInvokeReq,
-):
+) -> APIEnvelope[object]:
     from noesis.agents.core import AgentRoster, AgentRunContext
     from noesis.agents.llm import KernelLLM, KernelToolGateway
     from noesis.services.kernel_services import MODEL_CAP, build_tool_registry, mint_token
@@ -511,7 +518,7 @@ async def invoke_agent(
     try:
         out = await asyncio.to_thread(instance.run, dict(body.state), ctx)
     finally:
-        if handle is not None:
+        if kernel is not None and handle is not None:
             kernel.release_agent(handle)
     out.pop("memory_agent", None)
     usage = getattr(llm, "usage", None)
@@ -533,7 +540,7 @@ class PlanReq(BaseModel):
 
 
 @router.post("/runs/plan", response_model=APIEnvelope)
-async def plan_goal(request: Request, req_id: RequestID, body: PlanReq):
+async def plan_goal(request: Request, req_id: RequestID, body: PlanReq) -> APIEnvelope[object]:
     _planner_svc, _agent_svc = await get_services(request)
     report = await _planner_svc.plan_async(body.goal, seed=body.seed, conversation_id=body.conversation_id)
     data = report.model_dump(mode="json")
@@ -549,7 +556,7 @@ class ExecuteReq(BaseModel):
 
 
 @router.post("/runs/execute", response_model=APIEnvelope)
-async def execute_plan(request: Request, req_id: RequestID, body: ExecuteReq):
+async def execute_plan(request: Request, req_id: RequestID, body: ExecuteReq) -> APIEnvelope[object]:
     """Execute a plan synchronously (the request waits for the whole run).
 
     For long LLM runs prefer ``POST /v1/runs`` + the SSE event stream.
@@ -568,7 +575,7 @@ async def list_executions(
     req_id: RequestID,
     run_id: UUID,
     params: PageParams = Depends(_page_cursor_params),
-):
+) -> APIEnvelope[object]:
     repo: ports.TaskExecutionRepositoryPort = await get_te_repo(request)
     try:
         page = await repo.list_for_run(run_id, params)
@@ -590,8 +597,8 @@ async def list_executions(
 # ===========================================================================
 
 
-def _knowledge(request: Request):
-    kb = getattr(request.app.state, "knowledge", None)
+def _knowledge(request: Request) -> KnowledgeService:
+    kb: KnowledgeService | None = getattr(request.app.state, "knowledge", None)
     if kb is None:
         from noesis.services.knowledge import KnowledgeService
 
@@ -615,7 +622,7 @@ async def list_documents(
     params: PageParams = Depends(_page_cursor_params),
     status_filter: str | None = Query(default=None, alias="status"),
     search: str | None = Query(default=None),
-):
+) -> APIEnvelope[object]:
     from sqlalchemy import select
 
     from noesis.database.models import Document as ORMDocument
@@ -645,13 +652,13 @@ class DocumentCreateReq(BaseModel):
 
 
 @router.post("/documents", response_model=APIEnvelope, status_code=status.HTTP_201_CREATED)
-async def create_document(request: Request, req_id: RequestID, body: DocumentCreateReq):
+async def create_document(request: Request, req_id: RequestID, body: DocumentCreateReq) -> APIEnvelope[object]:
     doc = await _knowledge(request).ingest_text(user_id=get_user(request).id, title=body.title, text=body.content, source_uri=body.source_uri)
     return ok_envelope(doc, request_id=req_id)
 
 
 @router.get("/documents/{document_id}", response_model=APIEnvelope)
-async def get_document(request: Request, req_id: RequestID, document_id: UUID):
+async def get_document(request: Request, req_id: RequestID, document_id: UUID) -> APIEnvelope[object]:
     doc = await owned_document(request, document_id)
     data = doc.model_dump(mode="json")
     data["chunks"] = await _knowledge(request).document_chunks(document_id, limit=50)
@@ -659,7 +666,7 @@ async def get_document(request: Request, req_id: RequestID, document_id: UUID):
 
 
 @router.delete("/documents/{document_id}", response_model=APIEnvelope)
-async def delete_document(request: Request, req_id: RequestID, document_id: UUID):
+async def delete_document(request: Request, req_id: RequestID, document_id: UUID) -> APIEnvelope[object]:
     await owned_document(request, document_id)
     ok = await _knowledge(request).delete_document(document_id)
     return ok_envelope({"deleted": ok}, request_id=req_id)
@@ -670,7 +677,7 @@ async def upload_document(
     request: Request,
     req_id: RequestID,
     file: UploadFile = File(...),
-):
+) -> APIEnvelope[object]:
     from noesis.services.knowledge import MAX_UPLOAD_BYTES
 
     raw = await file.read(MAX_UPLOAD_BYTES + 1)
@@ -699,7 +706,7 @@ class DocumentSearchReq(BaseModel):
 
 
 @router.post("/documents/search", response_model=APIEnvelope)
-async def search_documents(request: Request, req_id: RequestID, body: DocumentSearchReq):
+async def search_documents(request: Request, req_id: RequestID, body: DocumentSearchReq) -> APIEnvelope[object]:
     hits = await _knowledge(request).search_documents(
         user_id=get_user(request).id, query=body.query, k=body.k, document_ids=body.document_ids or None
     )
@@ -717,7 +724,7 @@ async def list_memory(
     req_id: RequestID,
     memory_type: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
-):
+) -> APIEnvelope[object]:
     rows = await _knowledge(request).list_memories(user_id=get_user(request).id, memory_type=memory_type, limit=limit)
     return ok_envelope(rows, request_id=req_id, meta={"limit": limit, "total": len(rows)})
 
@@ -731,7 +738,7 @@ class MemoryCreateReq(BaseModel):
 
 
 @router.post("/memory", response_model=APIEnvelope, status_code=status.HTTP_201_CREATED)
-async def create_memory(request: Request, req_id: RequestID, body: MemoryCreateReq):
+async def create_memory(request: Request, req_id: RequestID, body: MemoryCreateReq) -> APIEnvelope[object]:
     mem = await _knowledge(request).store_memory(
         user_id=get_user(request).id, content=body.content, memory_type=body.memory_type, importance=body.importance
     )
@@ -739,7 +746,7 @@ async def create_memory(request: Request, req_id: RequestID, body: MemoryCreateR
 
 
 @router.delete("/memory/{memory_id}", response_model=APIEnvelope)
-async def delete_memory(request: Request, req_id: RequestID, memory_id: UUID):
+async def delete_memory(request: Request, req_id: RequestID, memory_id: UUID) -> APIEnvelope[object]:
     ok = await _knowledge(request).delete_memory(user_id=get_user(request).id, memory_id=memory_id)
     if not ok:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Memory {memory_id} not found")
@@ -756,7 +763,7 @@ class MemoryQueryReq(BaseModel):
 
 
 @router.post("/memory/query", response_model=APIEnvelope)
-async def query_memory(request: Request, req_id: RequestID, body: MemoryQueryReq):
+async def query_memory(request: Request, req_id: RequestID, body: MemoryQueryReq) -> APIEnvelope[object]:
     hits = await _knowledge(request).search_memory(user_id=get_user(request).id, query=body.content, k=body.top_k, memory_types=body.tiers or None)
     hits = [h for h in hits if float(h.get("importance") or 0.0) >= body.min_importance]
     return ok_envelope(hits, request_id=req_id)
@@ -770,7 +777,7 @@ class MemoryCompressReq(BaseModel):
 
 
 @router.post("/memory/compress", response_model=APIEnvelope)
-async def compress_memory(request: Request, req_id: RequestID, body: MemoryCompressReq):
+async def compress_memory(request: Request, req_id: RequestID, body: MemoryCompressReq) -> APIEnvelope[object]:
     """Mark old, rarely used memories compressed (content trimmed to its summary)."""
     from sqlalchemy import select
 
@@ -801,7 +808,7 @@ async def compress_memory(request: Request, req_id: RequestID, body: MemoryCompr
 
 
 @router.get("/uap/transports", response_model=APIEnvelope)
-async def list_uap_transports(req_id: RequestID):
+async def list_uap_transports(req_id: RequestID) -> APIEnvelope[object]:
     transports = [
         {"id": "inproc", "scheme": "memory", "endpoint": "astra.uap.inproc", "state": "available"},
         {"id": "http", "scheme": "https", "endpoint": "/v1/uap/envelope/send", "state": "available"},
@@ -817,7 +824,7 @@ class InProcBindReq(BaseModel):
 
 
 @router.post("/uap/transports/inproc", response_model=APIEnvelope)
-async def bind_inproc_transport(req_id: RequestID, body: InProcBindReq):
+async def bind_inproc_transport(req_id: RequestID, body: InProcBindReq) -> APIEnvelope[object]:
     actor_id = body.actor_id or f"inproc:{uuid4().hex[:12]}"
     token = f"uap.{uuid4().hex}.{int(time.time())}"
     return ok_envelope(
@@ -844,7 +851,7 @@ class UAPEnvelopeSendReq(BaseModel):
 
 
 @router.post("/uap/envelope/send", response_model=APIEnvelope)
-async def uap_envelope_send(req_id: RequestID, body: UAPEnvelopeSendReq = Body(...)):
+async def uap_envelope_send(req_id: RequestID, body: UAPEnvelopeSendReq = Body(...)) -> APIEnvelope[object]:
     import hashlib
 
     payload_bytes = repr(body.payload).encode("utf-8")

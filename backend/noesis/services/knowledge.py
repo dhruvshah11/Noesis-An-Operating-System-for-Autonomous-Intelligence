@@ -20,7 +20,7 @@ import asyncio
 import json
 import math
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import delete, func, select
@@ -34,6 +34,8 @@ from noesis.rag.pipeline import Chunker, Citation, Fragment, FragmentStore, Hybr
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from sqlalchemy.engine import CursorResult
 
 log = get_logger(__name__)
 
@@ -179,7 +181,8 @@ class KnowledgeService:
     async def delete_document(self, document_id: UUID) -> bool:
         async with session_scope() as s:
             await s.execute(delete(ORMChunk).where(ORMChunk.document_id == document_id))
-            res = await s.execute(delete(ORMDocument).where(ORMDocument.id == document_id))
+            # DML statements always produce a CursorResult (which has rowcount).
+            res = cast("CursorResult[Any]", await s.execute(delete(ORMDocument).where(ORMDocument.id == document_id)))
             return bool(res.rowcount)
 
     async def document_chunks(self, document_id: UUID, *, limit: int = 200) -> list[dict[str, Any]]:
@@ -358,7 +361,8 @@ class KnowledgeService:
             stmt = delete(ORMMemory).where(ORMMemory.id == memory_id)
             if not any_owner:
                 stmt = stmt.where(ORMMemory.user_id == _uuid(user_id))
-            return bool((await s.execute(stmt)).rowcount)
+            res = cast("CursorResult[Any]", await s.execute(stmt))
+            return bool(res.rowcount)
 
     async def search_memory(
         self, *, user_id: str | UUID | None, query: str, k: int = 5, memory_types: list[str] | None = None
@@ -380,7 +384,7 @@ class KnowledgeService:
         vecs: dict[UUID, list[float]] = {}
         for m in rows:
             try:
-                meta = json.loads(m.metadata_json) if isinstance(m.metadata_json, str) and m.metadata_json else {}
+                meta: dict[str, Any] = json.loads(m.metadata_json) if isinstance(m.metadata_json, str) and m.metadata_json else {}
             except ValueError:
                 meta = {}
             if meta.get("embedding") and meta.get("embedding_model") == self.embedding_model:

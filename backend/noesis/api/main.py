@@ -21,7 +21,7 @@ import asyncio
 import time
 import uuid
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -41,6 +41,9 @@ from noesis.database.sql import init_database
 from noesis.logging import configure_logging, get_logger
 from noesis.observability import observe_http_request
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Awaitable, Callable
+
 
 def _use_route_ids() -> None:
     """Tag every endpoint with a stable ``operation_id`` = function name.
@@ -53,7 +56,7 @@ def _use_route_ids() -> None:
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Lifespan context manager — startup + teardown logic lives here."""
     from noesis.core.di import build_default_container
     from noesis.kernel import Kernel
@@ -124,19 +127,22 @@ async def lifespan(app: FastAPI):
         run_timeout_s=settings.run_timeout_s,
     )
 
-    # Warm up downstream clients (first connection is expensive)
-    try:
-        from noesis.database.qdrant import get_qdrant
+    # Warm up the optional clients that are configured (first connection is
+    # expensive); unset QDRANT_URL / REDIS_URL means the service is disabled.
+    if settings.qdrant_url:
+        try:
+            from noesis.database.qdrant import get_qdrant
 
-        get_qdrant()
-    except Exception as exc:
-        log.warning("app.qdrant.warmup_failed", error=str(exc))
-    try:
-        from noesis.database.redis import get_redis
+            get_qdrant()
+        except Exception as exc:
+            log.warning("app.qdrant.warmup_failed", error=str(exc))
+    if settings.redis_url:
+        try:
+            from noesis.database.redis import get_redis
 
-        _ = get_redis()
-    except Exception as exc:
-        log.warning("app.redis.warmup_failed", error=str(exc))
+            _ = get_redis()
+        except Exception as exc:
+            log.warning("app.redis.warmup_failed", error=str(exc))
 
     async def _reprobe_llm() -> None:
         # Appliances (e.g. a Jetson) often start the API before the model has
@@ -192,8 +198,10 @@ async def lifespan(app: FastAPI):
         log.warning("app.db.dispose_failed", error=str(exc))
 
 
-def _validation_error_handler(request: Request, exc: RequestValidationError) -> Response:
+def _validation_error_handler(request: Request, exc: Exception) -> Response:
     """Return a structured ``APIEnvelope`` for 422s instead of FastAPI's default."""
+    if not isinstance(exc, RequestValidationError):  # only registered for RequestValidationError
+        return _generic_exception_handler(request, exc)
     rid = getattr(request.state, "request_id", None)
     errors = []
     for err in exc.errors():
@@ -209,8 +217,10 @@ def _validation_error_handler(request: Request, exc: RequestValidationError) -> 
     )
 
 
-def _pydantic_validation_handler(request: Request, exc: ValidationError) -> Response:
+def _pydantic_validation_handler(request: Request, exc: Exception) -> Response:
     """Catch stray Pydantic v2 ValidationErrors raised inside endpoints."""
+    if not isinstance(exc, ValidationError):  # only registered for ValidationError
+        return _generic_exception_handler(request, exc)
     rid = getattr(request.state, "request_id", None)
     errors = [{"loc": list(e["loc"]), "msg": e["msg"], "type": e["type"]} for e in exc.errors()]
     return JSONResponse(
@@ -223,7 +233,7 @@ def _pydantic_validation_handler(request: Request, exc: ValidationError) -> Resp
     )
 
 
-def _http_exception_handler(request: Request, exc: HTTPException) -> Response:
+def _http_exception_handler(request: Request, exc: Exception) -> Response:
     """Wrap FastAPI HTTPExceptions in the standard APIEnvelope format.
 
     Preserves ``exc.headers`` (for e.g. WWW-Authenticate on 401 / 407) and
@@ -231,6 +241,8 @@ def _http_exception_handler(request: Request, exc: HTTPException) -> Response:
     present — callers like the rate-limiter pass ``{"retry_after_s": N}`` so
     clients can implement correct backoff.
     """
+    if not isinstance(exc, HTTPException):  # only registered for HTTPException
+        return _generic_exception_handler(request, exc)
     rid = getattr(request.state, "request_id", None)
     detail = exc.detail
     if isinstance(detail, dict):
@@ -308,7 +320,7 @@ def create_app() -> FastAPI:
     app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     @app.middleware("http")
-    async def _idempotency_key_tracker(request: Request, call_next: Any) -> Response:
+    async def _idempotency_key_tracker(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         """Attach the optional ``Idempotency-Key`` request header to state.
 
         Write operations in M1+ will read ``request.state.idempotency_key``
@@ -318,7 +330,7 @@ def create_app() -> FastAPI:
         return await call_next(request)
 
     @app.middleware("http")
-    async def _request_id_and_access_log(request: Request, call_next: Any) -> Response:
+    async def _request_id_and_access_log(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex
         request.state.request_id = rid
         log = get_logger("http.access")

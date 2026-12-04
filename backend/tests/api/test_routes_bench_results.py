@@ -11,15 +11,15 @@ from __future__ import annotations
 import base64
 import hmac
 import json
+import shutil
 import time
 from hashlib import sha256
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from noesis.config import get_settings
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     import pytest
     from fastapi.testclient import TestClient
 
@@ -119,13 +119,18 @@ def test_bench_results_get_200_shape(test_client: TestClient) -> None:
     assert "source" in meta
 
 
-def test_bench_results_refresh_also_200(test_client: TestClient) -> None:
-    """GET /api/bench/results?refresh=true → 200 regardless of whether CSVs exist.
+def test_bench_results_refresh_also_200(test_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """GET /api/bench/results?refresh=true regenerates tables_for_paper.json.
 
-    ``refresh=true`` attempts to regenerate tables_for_paper.json from any
-    auto-discovered CSVs under eval_root; if none exist the call is a no-op
-    and the endpoint still returns a valid 200 (demo or real).
+    Runs against a temporary copy of a committed SE-50 CSV so the test never
+    rewrites files under docs/eval.
     """
+    src = Path(__file__).resolve().parents[3] / "docs" / "eval" / "w7_weekend_smoke_test_dir" / "se50" / "se50_results.csv"
+    (tmp_path / "se50").mkdir()
+    shutil.copy(src, tmp_path / "se50" / "se50_results.csv")
+    monkeypatch.setenv("EVAL_ROOT", str(tmp_path))
+    get_settings.cache_clear()
+
     resp = test_client.get(
         "/api/bench/results",
         params={"refresh": "true"},
@@ -139,6 +144,8 @@ def test_bench_results_refresh_also_200(test_client: TestClient) -> None:
     se50_p1 = data["se50"]["overall_pass_at_1"]
     assert isinstance(se50_p1, float)
     assert 0.0 <= se50_p1 <= 1.0
+    assert (tmp_path / "se50" / "tables_for_paper.json").is_file(), "refresh did not regenerate the tables"
+    assert body["meta"]["source"] == str(tmp_path / "se50" / "tables_for_paper.json")
 
 
 def test_bench_results_schema_types_and_ranges(test_client: TestClient) -> None:

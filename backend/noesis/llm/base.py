@@ -26,6 +26,14 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
 
 
+# Constructor defaults shared by every provider.  Subclasses re-declare the
+# common keyword arguments explicitly (so the type checker can verify them)
+# and reuse these values instead of duplicating literals.
+DEFAULT_TEMPERATURE = 0.2
+DEFAULT_MAX_TOKENS = 4096
+DEFAULT_TIMEOUT_S = 120.0
+
+
 class BaseProvider(ABC):
     """Abstract base class for all chat-completion providers."""
 
@@ -35,9 +43,9 @@ class BaseProvider(ABC):
         self,
         *,
         model: str,
-        temperature: float = 0.2,
-        max_tokens: int = 4096,
-        timeout: float = 120.0,
+        temperature: float = DEFAULT_TEMPERATURE,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
+        timeout: float = DEFAULT_TIMEOUT_S,
         **kwargs: object,
     ) -> None:
         self.model = model
@@ -107,6 +115,7 @@ class BaseProvider(ABC):
         response = await self.chat(
             messages,
             tools=tools,
+            tool_choice=None,
             system_prompt=system_prompt,
             **override_kwargs,
         )
@@ -141,7 +150,7 @@ class EmbeddingProvider(ABC):
 
     provider_id: str = "base"
 
-    def __init__(self, *, model: str, dimensions: int, timeout: float = 120.0) -> None:
+    def __init__(self, *, model: str, dimensions: int, timeout: float = DEFAULT_TIMEOUT_S) -> None:
         self.model = model
         self.dimensions = dimensions
         self.timeout = timeout

@@ -23,12 +23,12 @@ import random
 import sys
 from collections import defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 
 try:  # pragma: no cover - optional scipy path
-    from scipy import stats as _scipy_stats  # type: ignore[import-not-found]
+    from scipy import stats as _scipy_stats
 
     _HAS_SCIPY = True
 except Exception:
@@ -136,7 +136,7 @@ def mcnemar_pvalue(a_correct_b_wrong: int, a_wrong_b_correct: int) -> tuple[floa
 
     if _HAS_SCIPY:
         try:  # pragma: no cover - scipy path
-            from scipy.stats import chi2  # type: ignore[import-not-found]
+            from scipy.stats import chi2
 
             p = float(chi2.sf(stat, df=1))
         except Exception:
@@ -176,7 +176,7 @@ def wilcoxon_signed_rank_pvalue_approx(diffs: list[float]) -> tuple[float, str]:
 
     if _HAS_SCIPY and n >= 3:
         try:  # pragma: no cover - scipy path
-            _, p_scipy = _scipy_stats.wilcoxon(non_zero, zero_method="wilcox", alternative="two-sided")  # type: ignore[attr-defined]
+            _, p_scipy = _scipy_stats.wilcoxon(non_zero, zero_method="wilcox", alternative="two-sided")
             return float(p_scipy), "scipy wilcoxon used"
         except Exception:
             pass
@@ -469,6 +469,17 @@ def generate_ablation_tables(
 # ---------------------------------------------------------------------------
 
 
+class _CategoryRow(TypedDict):
+    """Per-category pass@1 row as emitted into the aggregate JSON payload."""
+
+    category: str
+    n_total: int
+    n_correct: int
+    pass_at_1: float
+    ci_low: float
+    ci_high: float
+
+
 def _load_csv_rows(path: str) -> list[dict[str, str]]:
     with open(path, encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
@@ -744,16 +755,16 @@ def aggregate_run_and_write_json(outdir: Path | str) -> dict:
     if mbpp_csv.exists():
         mp_rows_raw = _load_csv_rows(str(mbpp_csv))
         if mp_rows_raw:
-            per_task: dict[str, list[int]] = defaultdict(list)
+            mbpp_per_task: dict[str, list[int]] = defaultdict(list)
             for r in mp_rows_raw:
                 tid = r.get("task_id") or ""
                 try:
                     cp = int(r.get("compile_pass") or 0)
                 except (TypeError, ValueError):
                     cp = 0
-                per_task[tid].append(cp)
+                mbpp_per_task[tid].append(cp)
 
-            task_flags = [1 if any(v) else 0 for v in per_task.values()]
+            task_flags = [1 if any(v) else 0 for v in mbpp_per_task.values()]
             n_tasks = len(task_flags)
             n_correct_any = sum(task_flags)
             if n_tasks > 0:
@@ -761,7 +772,7 @@ def aggregate_run_and_write_json(outdir: Path | str) -> dict:
 
             # Build 5 difficulty buckets (1..5) by splitting sorted tasks
             # by task_id hash — deterministic, no external metadata required.
-            items_sorted = sorted(per_task.items(), key=lambda kv: kv[0])
+            items_sorted = sorted(mbpp_per_task.items(), key=lambda kv: kv[0])
             n = max(1, len(items_sorted))
             for bucket_idx in range(5):
                 start = (bucket_idx * n) // 5
@@ -866,7 +877,7 @@ def _cli_aggregate_runner(
                     "duration_ms": int(float(r.get("duration_ms") or r.get("duration") or 0)),
                     "plan_sha": str(r.get("plan_sha") or "sha-placeholder"),
                     "kriyakari_conf": float(r.get("kriyakari_conf") or r.get("confidence") or 0.90),
-                    "samples": int(r.get("samples")) if r.get("samples") is not None else None,
+                    "samples": int(samples_raw) if (samples_raw := r.get("samples")) else None,
                 }
             )
         payload["se50_rows"] = se50_rows
@@ -909,7 +920,7 @@ def _cli_aggregate_runner(
                     "codename": str(r.get("codename") or r.get("name") or f"HumanEval_{i}"),
                     "pass_rate": pass_rate,
                     "n_samples": int(float(r.get("n_samples") or r.get("samples") or 1)),
-                    "rank": int(float(r.get("rank"))) if r.get("rank") is not None else None,
+                    "rank": int(float(rank_raw)) if (rank_raw := r.get("rank")) else None,
                 }
             )
         payload["humaneval_buckets"] = he_buckets
@@ -1115,7 +1126,7 @@ def process_all_to_json(
                     cat_flags[cat].append(any_pass)
                     diff_flags[diff].append(any_pass)
 
-                per_category_out = []
+                per_category_out: list[_CategoryRow] = []
                 for cat in sorted(cat_flags.keys()):
                     fl = cat_flags[cat]
                     nt = len(fl)
@@ -1227,22 +1238,22 @@ def process_all_to_json(
         if mbpp_csv.exists():
             mp_rows_raw = _load_csv_rows(str(mbpp_csv))
             if mp_rows_raw:
-                per_task: dict[str, list[int]] = defaultdict(list)
+                mbpp_per_task: dict[str, list[int]] = defaultdict(list)
                 for r in mp_rows_raw:
                     tid = r.get("task_id") or ""
                     try:
                         cp = int(r.get("compile_pass") or 0)
                     except (TypeError, ValueError):
                         cp = 0
-                    per_task[tid].append(cp)
+                    mbpp_per_task[tid].append(cp)
 
-                task_flags = [1 if any(v) else 0 for v in per_task.values()]
+                task_flags = [1 if any(v) else 0 for v in mbpp_per_task.values()]
                 n_tasks = len(task_flags)
                 n_correct_any = sum(task_flags)
                 if n_tasks > 0:
                     mbpp_pass_at_1 = pass_at_k(n_tasks, n_correct_any, 1)
 
-                items_sorted = sorted(per_task.items(), key=lambda kv: kv[0])
+                items_sorted = sorted(mbpp_per_task.items(), key=lambda kv: kv[0])
                 n = max(1, len(items_sorted))
                 for bucket_idx in range(5):
                     start = (bucket_idx * n) // 5
@@ -1262,7 +1273,7 @@ def process_all_to_json(
                     )
 
                 print("\n=== MBPP ===")
-                print(f"  N={n_tasks * 5 if per_task else 0} | Correct={n_correct_any} | pass@1={mbpp_pass_at_1 * 100:.2f}%")
+                print(f"  N={n_tasks * 5 if mbpp_per_task else 0} | Correct={n_correct_any} | pass@1={mbpp_pass_at_1 * 100:.2f}%")
 
     # ---- signoff_avg_conf ------------------------------------------------
     if kriyakari_conf_values:

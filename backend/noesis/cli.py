@@ -13,12 +13,22 @@ import platform
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING, TypedDict
 
 import typer
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 from typer import Exit, Option, Typer
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from pydantic import SecretStr
+    from rich.console import RenderableType
+
+    from noesis.agents.core import PlannerReport
+    from noesis.config import Settings
 
 # Console singleton used by every command for consistent styling / --no-color.
 console = Console()
@@ -69,7 +79,7 @@ def _root(
 _QUIET: bool = False
 
 
-def _echo(message: str, *, style: str | None = None) -> None:
+def _echo(message: RenderableType, *, style: str | None = None) -> None:
     if not _QUIET:
         console.print(message, style=style)
 
@@ -126,6 +136,23 @@ def _check(name: str, ok: bool, detail: str = "") -> tuple[str, str, str]:
     return status, name, detail
 
 
+def _config_policy_checks(settings: Settings) -> list[tuple[str, str, str]]:
+    """APP_ENV / DEBUG / CORS rows of the doctor report.
+
+    Mirrors the policy :class:`noesis.config.Settings` enforces: APP_ENV is one
+    of development/staging/production and DEBUG is only allowed in development.
+    """
+    return [
+        _check("APP_ENV", settings.app_env in {"development", "staging", "production"}, settings.app_env),
+        _check(
+            "DEBUG policy",
+            not settings.debug or settings.app_env == "development",
+            f"{settings.debug} (allowed in development only)",
+        ),
+        _check("CORS origins count", len(settings.cors_origins) > 0, f"{len(settings.cors_origins)} origin(s)"),
+    ]
+
+
 @app.command()
 def doctor(
     show_secrets: bool = Option(
@@ -151,8 +178,9 @@ def doctor(
     table.add_row(*_check("Noesis version", True, VERSION))
 
     settings = get_settings()
-    table.add_row(*_check("APP_ENV", settings.app_env in {"local", "test", "staging", "production"}, settings.app_env))
-    table.add_row(*_check("DEBUG policy", not settings.debug or settings.app_env in {"local", "test"}, f"{settings.debug} (allowed local/test only)"))
+    config_rows = _config_policy_checks(settings)
+    table.add_row(*config_rows[0])
+    table.add_row(*config_rows[1])
 
     table.add_row(
         *_check(
@@ -161,31 +189,23 @@ def doctor(
             (settings.database_url if show_secrets else ("<set>" if settings.database_url else "<missing>")),
         )
     )
-    table.add_row(
-        *_check("CORS origins count", len(settings.cors_origins) > 0 or settings.app_env == "test", f"{len(settings.cors_origins)} origin(s)")
-    )
+    table.add_row(*config_rows[2])
 
     # --- Provider credentials (secret-safe by default)
-    providers: list[tuple[str, object]] = [
+    providers: list[tuple[str, SecretStr | None]] = [
         ("OPENAI_API_KEY", settings.openai_api_key),
         ("ANTHROPIC_API_KEY", settings.anthropic_api_key),
         ("GOOGLE_API_KEY", settings.google_api_key),
         ("OPENROUTER_API_KEY", settings.openrouter_api_key),
     ]
     for env_var, secret in providers:
-        val_secret = bool(secret and secret.get_secret_value())
-        table.add_row(
-            *_check(env_var, val_secret, secret.get_secret_value() if show_secrets and val_secret else ("<set>" if val_secret else "<missing>"))
-        )
+        secret_value = secret.get_secret_value() if secret is not None else ""
+        val_secret = bool(secret_value)
+        table.add_row(*_check(env_var, val_secret, secret_value if show_secrets and val_secret else ("<set>" if val_secret else "<missing>")))
 
-    table.add_row(
-        *_check(
-            "Vector store (Qdrant URL)",
-            bool(settings.qdrant_url),
-            settings.qdrant_url,
-        )
-    )
-    table.add_row(*_check("Redis URL", bool(settings.redis_url), settings.redis_url))
+    # Optional services: unset means disabled, which is a valid setup.
+    table.add_row(*_check("Vector store (Qdrant URL)", True, str(settings.qdrant_url) if settings.qdrant_url else "not configured (optional)"))
+    table.add_row(*_check("Redis URL", True, settings.redis_url or "not configured (optional)"))
 
     # --- Import checks
     imports_ok = True
@@ -451,23 +471,24 @@ def run(
             plan_state: dict = {"goal": goal, "max_steps": max_steps, "seed": seed}
             plan_out = planner.run(plan_state, ctx)
             plan_report = PlannerReport(**plan_out["report"])
+            plan_summary = _cli_plan_summary(plan_report)
             steps_run.append(
                 {
                     "slot": 1,
                     "agent": AgentType.PLANNER.value,
                     "status": TaskStatus(plan_out["status"]).name,
                     "report_type": "PlannerReport",
-                    "summary": plan_report.summary[:120] + ("…" if len(plan_report.summary) > 120 else ""),
+                    "summary": plan_summary[:120] + ("…" if len(plan_summary) > 120 else ""),
                 }
             )
             if TaskStatus(plan_out["status"]) != TaskStatus.SUCCESS:
                 pipeline_status = TaskStatus(plan_out["status"])
-                final_summary = f"Planner failed: {plan_report.summary[:160]}"
+                final_summary = f"Planner failed: {plan_summary[:160]}"
                 aggregate_report = {"plan": plan_out}
                 raise Exit(3)
 
             orchestrator = AgentRoster.spawn(AgentType.ORCHESTRATOR, ctx)
-            orch_workers_list = [s.agent_type for s in plan_report.steps[:max_steps]]
+            orch_workers_list = [s.assigned_agent.value for s in plan_report.plan.steps[:max_steps]]
             orch_state = {
                 "goal": goal,
                 "seed": seed,
@@ -582,7 +603,9 @@ def run(
             "report": aggregate_report,
         }
         rendered = json.dumps(payload, indent=2, sort_keys=True, default=str)
-        console.print(rendered)
+        # Raw stdout, not console.print: rich soft-wraps long lines (breaking
+        # JSON strings) and parses ``[...]`` as markup.
+        sys.stdout.write(rendered + "\n")
         if output is not None:
             output.write_text(rendered, encoding="utf-8")
             _echo(f"[dim]Wrote JSON report → {output}[/dim]")
@@ -654,6 +677,12 @@ def run(
     raise Exit(0 if pipeline_status == TaskStatus.SUCCESS else 4)
 
 
+def _cli_plan_summary(report: PlannerReport) -> str:
+    """One-line description of a planner result (PlannerReport has no ``summary`` field)."""
+    reasoning = " ".join(report.plan.reasoning.split())
+    return reasoning or f"{report.steps_count}-step plan"
+
+
 def _cli_summarise_report(report: object) -> str:
     """Pull a short one-line human-readable snippet from any report dict."""
     if not isinstance(report, dict):
@@ -704,7 +733,7 @@ def _run_alembic(args: list[str]) -> None:
     backend_root = Path(__file__).resolve().parent.parent
     cmd = [sys.executable, "-m", "alembic", "-c", "alembic.ini", *args]
     _echo(f"[dim]RUN {' '.join(cmd)}[/dim]")
-    completed: subprocess.CompletedProcess[int] | None = None
+    completed: subprocess.CompletedProcess[bytes] | None = None
     try:
         completed = subprocess.run(
             cmd,
@@ -737,7 +766,15 @@ def _run(coro):  # type: ignore[no-untyped-def]
     return asyncio.run(coro)
 
 
-def _plugins_render_json(rows: list[dict]) -> str:
+class _VerifyRow(TypedDict):
+    path: str
+    id: str
+    version: str
+    status: str
+    ok: bool
+
+
+def _plugins_render_json(rows: Sequence[Mapping[str, object]]) -> str:
     import orjson
 
     return orjson.dumps(rows, option=orjson.OPT_INDENT_2).decode()
@@ -867,7 +904,7 @@ def plugins_verify(
     from noesis.plugins.manager import PluginManager
 
     results = PluginManager.verify_manifest_directory(directory)
-    rows = []
+    rows: list[_VerifyRow] = []
     any_bad = False
     any_warn = False
     for path, manifest, status in results:

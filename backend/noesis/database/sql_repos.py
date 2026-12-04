@@ -13,15 +13,17 @@ Design Notes
   footgun on the interview whiteboard.
 * ``UUID`` primary keys are round-tripped as strings through cursor values
   because JSON does not have a native UUID type.
-* Adapters are **strictly typed**: every override carries ``# type: ignore[override]``
-  silence for pydantic v2 covariance quirks (the LSP contract is intact at runtime).
+* Adapters are **strictly typed**: overrides match the generic
+  ``RepositoryPort[T, KT]`` signatures exactly.
+* Classes here define a ``list()`` method, which shadows the builtin inside
+  their bodies — annotations there spell it ``builtins.list``.
 """
 
 from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -51,7 +53,19 @@ from noesis.types import (
     User,
 )
 
+if TYPE_CHECKING:
+    import builtins
+    from collections.abc import Callable
+
+    from sqlalchemy import Select
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.orm import InstrumentedAttribute
+
+    from noesis.database.sql import Base
+
 log = get_logger(__name__)
+
+_IngestionStatus = Literal["pending", "processing", "ready", "failed"]
 
 # ---------------------------------------------------------------------------
 # Local imports of ORM classes — deferred to keep ports.py independent of SQLAlchemy
@@ -312,9 +326,9 @@ def _task_execution_from_dto(dto: TaskExecution) -> ORMTaskExecution:
     )
 
 
-def _cast_ingestion_status(raw: str) -> Literal["pending", "processing", "ready", "failed"]:
+def _cast_ingestion_status(raw: str) -> _IngestionStatus:
     if raw in {"pending", "processing", "ready", "failed"}:
-        return raw  # type: ignore[return-value]
+        return cast("_IngestionStatus", raw)
     return "pending"
 
 
@@ -323,16 +337,16 @@ def _cast_ingestion_status(raw: str) -> Literal["pending", "processing", "ready"
 # ---------------------------------------------------------------------------
 
 
-async def _paginate_query(
-    stmt,
+async def _paginate_query[OrmT: Base, DtoT](
+    stmt: Select[OrmT],
     *,
     params: PageParams,
-    pk_column,
-    session,
-    mapper,
-    order_column=None,
+    pk_column: InstrumentedAttribute[UUID],
+    session: AsyncSession,
+    mapper: Callable[[OrmT], DtoT],
+    order_column: InstrumentedAttribute[datetime] | None = None,
     descending: bool = False,
-) -> tuple[list[Any], int | None, str | None]:
+) -> tuple[list[DtoT], int | None, str | None]:
     """Execute a paginated select using keyset (cursor) pagination.
 
     With ``order_column`` (e.g. ``created_at``) rows come back in time order
@@ -371,13 +385,14 @@ async def _paginate_query(
         stmt = stmt.order_by(order_column.desc(), pk_column.desc()) if descending else stmt.order_by(order_column.asc(), pk_column.asc())
     stmt = stmt.limit(params.limit + 1)
     result = await session.execute(stmt)
-    rows: list = list(result.scalars().all())
+    rows: list[OrmT] = list(result.scalars().all())
     next_cursor: str | None = None
     has_more = len(rows) > params.limit
     if has_more:
         rows = rows[: params.limit]
         last = rows[-1]
-        next_cursor = str(last.id) if order_column is None else f"{getattr(last, order_column.key).isoformat()}|{last.id}"
+        last_pk = getattr(last, pk_column.key)
+        next_cursor = str(last_pk) if order_column is None else f"{getattr(last, order_column.key).isoformat()}|{last_pk}"
     total: int | None = None
     try:
         count_stmt = select(func.count()).select_from(base.subquery().alias())
@@ -395,19 +410,19 @@ async def _paginate_query(
 
 
 class SqlUserRepository(UserRepositoryPort):
-    async def get(self, id: UUID) -> User | None:  # type: ignore[override]
+    async def get(self, id: UUID) -> User | None:
         async with session_scope() as s:
             orm = await s.get(ORMUser, id)
             return _user_to_dto(orm) if orm else None
 
-    async def create(self, entity: User) -> User:  # type: ignore[override]
+    async def create(self, entity: User) -> User:
         async with session_scope() as s:
             orm = _user_from_dto(entity)
             s.add(orm)
             await s.flush()
             return _user_to_dto(orm)
 
-    async def update(self, entity: User) -> User:  # type: ignore[override]
+    async def update(self, entity: User) -> User:
         async with session_scope() as s:
             orm = await s.get(ORMUser, entity.id)
             if orm is None:
@@ -417,7 +432,7 @@ class SqlUserRepository(UserRepositoryPort):
             await s.flush()
             return _user_to_dto(orm)
 
-    async def delete(self, id: UUID) -> bool:  # type: ignore[override]
+    async def delete(self, id: UUID) -> bool:
         async with session_scope() as s:
             orm = await s.get(ORMUser, id)
             if orm is None:
@@ -425,7 +440,7 @@ class SqlUserRepository(UserRepositoryPort):
             await s.delete(orm)
             return True
 
-    async def list(self, params: PageParams) -> Page[User]:  # type: ignore[override]
+    async def list(self, params: PageParams) -> Page[User]:
         async with session_scope() as s:
             stmt = select(ORMUser)
             items, total, nc = await _paginate_query(stmt, params=params, pk_column=ORMUser.id, session=s, mapper=_user_to_dto)
@@ -445,19 +460,19 @@ class SqlUserRepository(UserRepositoryPort):
 
 
 class SqlConversationRepository(ConversationRepositoryPort):
-    async def get(self, id: UUID) -> Conversation | None:  # type: ignore[override]
+    async def get(self, id: UUID) -> Conversation | None:
         async with session_scope() as s:
             orm = await s.get(ORMConversation, id)
             return _conversation_to_dto(orm) if orm else None
 
-    async def create(self, entity: Conversation) -> Conversation:  # type: ignore[override]
+    async def create(self, entity: Conversation) -> Conversation:
         async with session_scope() as s:
             orm = _conversation_from_dto(entity)
             s.add(orm)
             await s.flush()
             return _conversation_to_dto(orm)
 
-    async def update(self, entity: Conversation) -> Conversation:  # type: ignore[override]
+    async def update(self, entity: Conversation) -> Conversation:
         async with session_scope() as s:
             orm = await s.get(ORMConversation, entity.id)
             if orm is None:
@@ -468,7 +483,7 @@ class SqlConversationRepository(ConversationRepositoryPort):
             await s.flush()
             return _conversation_to_dto(orm)
 
-    async def delete(self, id: UUID) -> bool:  # type: ignore[override]
+    async def delete(self, id: UUID) -> bool:
         async with session_scope() as s:
             orm = await s.get(ORMConversation, id)
             if orm is None:
@@ -476,7 +491,7 @@ class SqlConversationRepository(ConversationRepositoryPort):
             await s.delete(orm)
             return True
 
-    async def list(self, params: PageParams) -> Page[Conversation]:  # type: ignore[override]
+    async def list(self, params: PageParams) -> Page[Conversation]:
         async with session_scope() as s:
             stmt = select(ORMConversation)
             items, total, nc = await _paginate_query(
@@ -490,7 +505,7 @@ class SqlConversationRepository(ConversationRepositoryPort):
             )
             return Page(items=items, total=total, next_cursor=nc, has_more=nc is not None)
 
-    async def list_for_user(self, user_id: UUID, params: PageParams) -> Page[Conversation]:  # type: ignore[override]
+    async def list_for_user(self, user_id: UUID, params: PageParams) -> Page[Conversation]:
         async with session_scope() as s:
             stmt = select(ORMConversation).where(ORMConversation.user_id == user_id)
             items, total, nc = await _paginate_query(
@@ -506,19 +521,19 @@ class SqlConversationRepository(ConversationRepositoryPort):
 
 
 class SqlMessageRepository(MessageRepositoryPort):
-    async def get(self, id: UUID) -> Message | None:  # type: ignore[override]
+    async def get(self, id: UUID) -> Message | None:
         async with session_scope() as s:
             orm = await s.get(ORMMessage, id)
             return _message_to_dto(orm) if orm else None
 
-    async def create(self, entity: Message) -> Message:  # type: ignore[override]
+    async def create(self, entity: Message) -> Message:
         async with session_scope() as s:
             orm = _message_from_dto(entity)
             s.add(orm)
             await s.flush()
             return _message_to_dto(orm)
 
-    async def update(self, entity: Message) -> Message:  # type: ignore[override]
+    async def update(self, entity: Message) -> Message:
         async with session_scope() as s:
             orm = await s.get(ORMMessage, entity.id)
             if orm is None:
@@ -528,7 +543,7 @@ class SqlMessageRepository(MessageRepositoryPort):
             await s.flush()
             return _message_to_dto(orm)
 
-    async def delete(self, id: UUID) -> bool:  # type: ignore[override]
+    async def delete(self, id: UUID) -> bool:
         async with session_scope() as s:
             orm = await s.get(ORMMessage, id)
             if orm is None:
@@ -536,13 +551,13 @@ class SqlMessageRepository(MessageRepositoryPort):
             await s.delete(orm)
             return True
 
-    async def list(self, params: PageParams) -> Page[Message]:  # type: ignore[override]
+    async def list(self, params: PageParams) -> Page[Message]:
         async with session_scope() as s:
             stmt = select(ORMMessage)
             items, total, nc = await _paginate_query(stmt, params=params, pk_column=ORMMessage.id, session=s, mapper=_message_to_dto)
             return Page(items=items, total=total, next_cursor=nc, has_more=nc is not None)
 
-    async def list_for_conversation(self, conversation_id: UUID, params: PageParams) -> Page[Message]:  # type: ignore[override]
+    async def list_for_conversation(self, conversation_id: UUID, params: PageParams) -> Page[Message]:
         async with session_scope() as s:
             stmt = select(ORMMessage).where(ORMMessage.conversation_id == conversation_id)
             items, total, nc = await _paginate_query(
@@ -552,19 +567,19 @@ class SqlMessageRepository(MessageRepositoryPort):
 
 
 class SqlMemoryRepository(MemoryRepositoryPort):
-    async def get(self, id: UUID) -> Memory | None:  # type: ignore[override]
+    async def get(self, id: UUID) -> Memory | None:
         async with session_scope() as s:
             orm = await s.get(ORMMemory, id)
             return _memory_to_dto(orm) if orm else None
 
-    async def create(self, entity: Memory) -> Memory:  # type: ignore[override]
+    async def create(self, entity: Memory) -> Memory:
         async with session_scope() as s:
             orm = _memory_from_dto(entity)
             s.add(orm)
             await s.flush()
             return _memory_to_dto(orm)
 
-    async def update(self, entity: Memory) -> Memory:  # type: ignore[override]
+    async def update(self, entity: Memory) -> Memory:
         async with session_scope() as s:
             orm = await s.get(ORMMemory, entity.id)
             if orm is None:
@@ -574,7 +589,7 @@ class SqlMemoryRepository(MemoryRepositoryPort):
             await s.flush()
             return _memory_to_dto(orm)
 
-    async def delete(self, id: UUID) -> bool:  # type: ignore[override]
+    async def delete(self, id: UUID) -> bool:
         async with session_scope() as s:
             orm = await s.get(ORMMemory, id)
             if orm is None:
@@ -582,7 +597,7 @@ class SqlMemoryRepository(MemoryRepositoryPort):
             await s.delete(orm)
             return True
 
-    async def list(self, params: PageParams) -> Page[Memory]:  # type: ignore[override]
+    async def list(self, params: PageParams) -> Page[Memory]:
         async with session_scope() as s:
             stmt = select(ORMMemory)
             items, total, nc = await _paginate_query(
@@ -596,7 +611,7 @@ class SqlMemoryRepository(MemoryRepositoryPort):
         scope: Literal["user", "project", "team", "system"],
         scope_id: str | None,
         params: PageParams,
-    ) -> Page[Memory]:  # type: ignore[override]
+    ) -> Page[Memory]:
         async with session_scope() as s:
             stmt = select(ORMMemory)
             if scope == "user" and scope_id:
@@ -611,11 +626,11 @@ class SqlMemoryRepository(MemoryRepositoryPort):
 
     async def search_by_similarity(
         self,
-        query_embedding: list[float],
+        query_embedding: builtins.list[float],
         *,
         top_k: int = 10,
         scope: str | None = None,
-    ) -> list[Memory]:
+    ) -> builtins.list[Memory]:
         # NOTE: Semantic similarity is delegated to VectorStorePort.
         # This stub exists so callers that only want metadata+content filtering
         # get a consistent response shape; integrate Qdrant via the DI container.
@@ -631,19 +646,19 @@ class SqlMemoryRepository(MemoryRepositoryPort):
 
 
 class SqlDocumentRepository(DocumentRepositoryPort):
-    async def get(self, id: UUID) -> Document | None:  # type: ignore[override]
+    async def get(self, id: UUID) -> Document | None:
         async with session_scope() as s:
             orm = await s.get(ORMDocument, id)
             return _document_to_dto(orm) if orm else None
 
-    async def create(self, entity: Document) -> Document:  # type: ignore[override]
+    async def create(self, entity: Document) -> Document:
         async with session_scope() as s:
             orm = _document_from_dto(entity)
             s.add(orm)
             await s.flush()
             return _document_to_dto(orm)
 
-    async def update(self, entity: Document) -> Document:  # type: ignore[override]
+    async def update(self, entity: Document) -> Document:
         async with session_scope() as s:
             orm = await s.get(ORMDocument, entity.id)
             if orm is None:
@@ -653,7 +668,7 @@ class SqlDocumentRepository(DocumentRepositoryPort):
             await s.flush()
             return _document_to_dto(orm)
 
-    async def delete(self, id: UUID) -> bool:  # type: ignore[override]
+    async def delete(self, id: UUID) -> bool:
         async with session_scope() as s:
             orm = await s.get(ORMDocument, id)
             if orm is None:
@@ -661,7 +676,7 @@ class SqlDocumentRepository(DocumentRepositoryPort):
             await s.delete(orm)
             return True
 
-    async def list(self, params: PageParams) -> Page[Document]:  # type: ignore[override]
+    async def list(self, params: PageParams) -> Page[Document]:
         async with session_scope() as s:
             stmt = select(ORMDocument)
             items, total, nc = await _paginate_query(
@@ -677,12 +692,12 @@ class SqlDocumentRepository(DocumentRepositoryPort):
 
     async def search_by_similarity(
         self,
-        query_embedding: list[float],
+        query_embedding: builtins.list[float],
         *,
         top_k: int = 10,
         namespace: str | None = None,
         metadata_filter: dict[str, Any] | None = None,
-    ) -> list[tuple[Document, float]]:
+    ) -> builtins.list[tuple[Document, float]]:
         # NOTE: Semantic similarity → VectorStorePort.  Returns empty here;
         # kernel handler composes VectorStorePort IDs with DocumentRepositoryPort.
         log.warning("SqlDocumentRepository.search_by_similarity: stub — delegate to VectorStorePort")
@@ -690,19 +705,19 @@ class SqlDocumentRepository(DocumentRepositoryPort):
 
 
 class SqlTaskExecutionRepository(TaskExecutionRepositoryPort):
-    async def get(self, id: UUID) -> TaskExecution | None:  # type: ignore[override]
+    async def get(self, id: UUID) -> TaskExecution | None:
         async with session_scope() as s:
             orm = await s.get(ORMTaskExecution, id)
             return _task_execution_to_dto(orm) if orm else None
 
-    async def create(self, entity: TaskExecution) -> TaskExecution:  # type: ignore[override]
+    async def create(self, entity: TaskExecution) -> TaskExecution:
         async with session_scope() as s:
             orm = _task_execution_from_dto(entity)
             s.add(orm)
             await s.flush()
             return _task_execution_to_dto(orm)
 
-    async def update(self, entity: TaskExecution) -> TaskExecution:  # type: ignore[override]
+    async def update(self, entity: TaskExecution) -> TaskExecution:
         async with session_scope() as s:
             orm = await s.get(ORMTaskExecution, entity.id)
             if orm is None:
@@ -712,7 +727,7 @@ class SqlTaskExecutionRepository(TaskExecutionRepositoryPort):
             await s.flush()
             return _task_execution_to_dto(orm)
 
-    async def delete(self, id: UUID) -> bool:  # type: ignore[override]
+    async def delete(self, id: UUID) -> bool:
         async with session_scope() as s:
             orm = await s.get(ORMTaskExecution, id)
             if orm is None:
@@ -720,13 +735,13 @@ class SqlTaskExecutionRepository(TaskExecutionRepositoryPort):
             await s.delete(orm)
             return True
 
-    async def list(self, params: PageParams) -> Page[TaskExecution]:  # type: ignore[override]
+    async def list(self, params: PageParams) -> Page[TaskExecution]:
         async with session_scope() as s:
             stmt = select(ORMTaskExecution)
             items, total, nc = await _paginate_query(stmt, params=params, pk_column=ORMTaskExecution.id, session=s, mapper=_task_execution_to_dto)
             return Page(items=items, total=total, next_cursor=nc, has_more=nc is not None)
 
-    async def list_for_run(self, run_id: UUID, params: PageParams) -> Page[TaskExecution]:  # type: ignore[override]
+    async def list_for_run(self, run_id: UUID, params: PageParams) -> Page[TaskExecution]:
         async with session_scope() as s:
             stmt = select(ORMTaskExecution).where(ORMTaskExecution.run_id == run_id)
             items, total, nc = await _paginate_query(
@@ -749,27 +764,27 @@ class SqlArtifactRepository(ArtifactRepositoryPort):
     def __init__(self) -> None:
         self._rows: dict[UUID, Artifact] = {}
 
-    async def get(self, id: UUID) -> Artifact | None:  # type: ignore[override]
+    async def get(self, id: UUID) -> Artifact | None:
         return self._rows.get(id)
 
-    async def create(self, entity: Artifact) -> Artifact:  # type: ignore[override]
+    async def create(self, entity: Artifact) -> Artifact:
         self._rows[entity.id] = entity
         return entity
 
-    async def update(self, entity: Artifact) -> Artifact:  # type: ignore[override]
+    async def update(self, entity: Artifact) -> Artifact:
         if entity.id not in self._rows:
             raise KeyError(f"Artifact {entity.id} not found")
         self._rows[entity.id] = entity
         return entity
 
-    async def delete(self, id: UUID) -> bool:  # type: ignore[override]
+    async def delete(self, id: UUID) -> bool:
         return bool(self._rows.pop(id, None))
 
-    async def list(self, params: PageParams) -> Page[Artifact]:  # type: ignore[override]
+    async def list(self, params: PageParams) -> Page[Artifact]:
         rows = sorted(self._rows.values(), key=lambda a: str(a.id))
         return _list_slice(rows, params)
 
-    async def list_for_task(self, task_id: UUID, params: PageParams) -> Page[Artifact]:  # type: ignore[override]
+    async def list_for_task(self, task_id: UUID, params: PageParams) -> Page[Artifact]:
         rows = sorted(
             [a for a in self._rows.values() if a.task_id == str(task_id)],
             key=lambda a: str(a.id),
@@ -789,23 +804,23 @@ class SqlKnowledgeObjectRepository(KnowledgeObjectRepositoryPort):
     def __init__(self) -> None:
         self._rows: dict[UUID, KnowledgeObject] = {}
 
-    async def get(self, id: UUID) -> KnowledgeObject | None:  # type: ignore[override]
+    async def get(self, id: UUID) -> KnowledgeObject | None:
         return self._rows.get(id)
 
-    async def create(self, entity: KnowledgeObject) -> KnowledgeObject:  # type: ignore[override]
+    async def create(self, entity: KnowledgeObject) -> KnowledgeObject:
         self._rows[entity.id] = entity
         return entity
 
-    async def update(self, entity: KnowledgeObject) -> KnowledgeObject:  # type: ignore[override]
+    async def update(self, entity: KnowledgeObject) -> KnowledgeObject:
         if entity.id not in self._rows:
             raise KeyError(f"KnowledgeObject {entity.id} not found")
         self._rows[entity.id] = entity
         return entity
 
-    async def delete(self, id: UUID) -> bool:  # type: ignore[override]
+    async def delete(self, id: UUID) -> bool:
         return bool(self._rows.pop(id, None))
 
-    async def list(self, params: PageParams) -> Page[KnowledgeObject]:  # type: ignore[override]
+    async def list(self, params: PageParams) -> Page[KnowledgeObject]:
         rows = sorted(self._rows.values(), key=lambda k: str(k.id))
         return _list_slice(rows, params)
 
@@ -815,7 +830,7 @@ class SqlKnowledgeObjectRepository(KnowledgeObjectRepositoryPort):
         params: PageParams,
         *,
         kind: str | None = None,
-    ) -> Page[KnowledgeObject]:  # type: ignore[override]
+    ) -> Page[KnowledgeObject]:
         rows = [k for k in self._rows.values() if k.workspace_id == str(workspace_id)]
         if kind:
             rows = [k for k in rows if k.kind == kind]
@@ -824,16 +839,16 @@ class SqlKnowledgeObjectRepository(KnowledgeObjectRepositoryPort):
 
     async def search_by_tag(
         self,
-        tags: list[str],
+        tags: builtins.list[str],
         params: PageParams,
         *,
         workspace_id: UUID | None = None,
-    ) -> Page[KnowledgeObject]:  # type: ignore[override]
+    ) -> Page[KnowledgeObject]:
         rows = [k for k in self._rows.values() if (workspace_id is None or k.workspace_id == str(workspace_id)) and any(t in k.tags for t in tags)]
         rows = sorted(rows, key=lambda k: str(k.id))
         return _list_slice(rows, params)
 
-    async def list_versions(self, parent_id: UUID, params: PageParams) -> Page[KnowledgeObject]:  # type: ignore[override]
+    async def list_versions(self, parent_id: UUID, params: PageParams) -> Page[KnowledgeObject]:
         rows = [k for k in self._rows.values() if k.parent_id == str(parent_id)]
         rows = sorted(rows, key=lambda k: k.version, reverse=True)
         return _list_slice(rows, params)
@@ -844,7 +859,7 @@ class SqlKnowledgeObjectRepository(KnowledgeObjectRepositoryPort):
 # ---------------------------------------------------------------------------
 
 
-def _list_slice(rows: list, params: PageParams):
+def _list_slice[EntityT](rows: list[EntityT], params: PageParams) -> Page[EntityT]:
     start = 0
     if params.cursor:
         try:

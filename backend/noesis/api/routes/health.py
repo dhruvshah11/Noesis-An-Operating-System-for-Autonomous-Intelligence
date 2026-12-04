@@ -4,8 +4,10 @@ Health + Readiness probes.
 Three endpoints (standard for Kubernetes-style deployments):
 
 * ``GET  /health/livez``    — Liveness: 200 if the Python process is alive.
-* ``GET  /health/readyz``   — Readiness: 200 only if *every* dependency
-                              (SQLite, Qdrant, Redis) answers its probe.
+* ``GET  /health/readyz``   — Readiness: 200 when the SQL database answers.
+                              Redis and Qdrant are optional: they are probed
+                              only when their URL is configured and are
+                              reported as ``disabled`` otherwise.
 * ``GET  /health``          — Convenience alias for readyz, including a
                               pretty summary of subsystem statuses.
 """
@@ -14,21 +16,25 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict, dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Request
 from sqlalchemy import text
 
 from noesis.api.deps import RequestID, err_envelope, ok_envelope
+from noesis.config import get_settings
 from noesis.database.sql import async_session
 from noesis.logging import get_logger
 from noesis.types import APIEnvelope
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 log = get_logger(__name__)
 router = APIRouter(prefix="/health", tags=["health"])
 
 
-Status = Literal["pass", "warn", "fail"]
+Status = Literal["pass", "warn", "fail", "disabled"]
 
 
 @dataclass(slots=True)
@@ -37,6 +43,11 @@ class SubsystemHealth:
     status: Status
     latency_ms: float
     error: str | None = None
+    detail: str | None = None
+
+
+def _disabled(name: str, env_var: str) -> SubsystemHealth:
+    return SubsystemHealth(name, "disabled", 0.0, detail=f"Not configured (set {env_var} to enable)")
 
 
 async def _probe_sqlite() -> SubsystemHealth:
@@ -51,6 +62,8 @@ async def _probe_sqlite() -> SubsystemHealth:
 
 
 async def _probe_redis() -> SubsystemHealth:
+    if not get_settings().redis_url:
+        return _disabled("redis", "REDIS_URL")
     try:
         from noesis.database.redis import get_redis
 
@@ -64,13 +77,15 @@ async def _probe_redis() -> SubsystemHealth:
 
 
 async def _probe_qdrant() -> SubsystemHealth:
+    if not get_settings().qdrant_url:
+        return _disabled("qdrant", "QDRANT_URL")
     try:
         from noesis.database.qdrant import get_qdrant
 
         t0 = asyncio.get_event_loop().time()
         store = get_qdrant()
-        # List collections is the lightest "does the server respond?" call.
-        _ = [c async for c in store.client.get_collections()]
+        # Listing collections is the lightest "does the server respond?" call.
+        await store.client.get_collections()
         return SubsystemHealth("qdrant", "pass", round((asyncio.get_event_loop().time() - t0) * 1000, 2))
     except Exception as exc:
         log.warning("health.qdrant.fail", error=str(exc))
@@ -78,12 +93,12 @@ async def _probe_qdrant() -> SubsystemHealth:
 
 
 @router.get("/livez", response_model=APIEnvelope[dict])
-async def livez(request_id: RequestID) -> APIEnvelope[dict]:
+async def livez(request_id: RequestID) -> APIEnvelope[object]:
     """Liveness probe — always responds 200 while the app is alive."""
     return ok_envelope({"status": "pass"}, request_id=request_id)
 
 
-async def _bounded(probe, name: str, timeout_s: float = 2.0) -> SubsystemHealth:
+async def _bounded(probe: Callable[[], Awaitable[SubsystemHealth]], name: str, timeout_s: float = 2.0) -> SubsystemHealth:
     try:
         return await asyncio.wait_for(probe(), timeout=timeout_s)
     except TimeoutError:

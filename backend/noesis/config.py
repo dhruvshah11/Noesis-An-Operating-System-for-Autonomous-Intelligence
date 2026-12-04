@@ -69,10 +69,13 @@ class DatabaseSettings(BaseSettings):
     """Relational / vector / cache connection settings."""
 
     database_url: str = "sqlite+aiosqlite:///./data/noesis.db"
-    qdrant_url: AnyHttpUrl = AnyHttpUrl("http://localhost:6333")
+    # Redis and Qdrant are optional: nothing in the core needs them (the
+    # knowledge base runs on SQL). Leave the URL unset to disable a service;
+    # /health/readyz then reports it as "disabled" instead of probing it.
+    qdrant_url: AnyHttpUrl | None = None
     qdrant_api_key: SecretStr | None = None
     qdrant_collection_prefix: str = "noesis"
-    redis_url: str = "redis://localhost:6379/0"
+    redis_url: str | None = None
 
     @field_validator("database_url")
     @classmethod
@@ -224,4 +227,4 @@ class Settings(LLMSettings, DatabaseSettings, SecuritySettings, ProviderCredenti
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     """Return the singleton :class:`Settings` instance (cached)."""
-    return Settings()  # type: ignore[call-arg]
+    return Settings()

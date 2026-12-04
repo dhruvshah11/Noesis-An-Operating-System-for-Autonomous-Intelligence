@@ -77,7 +77,7 @@ def with_provider_retry(max_attempts: int = 4, max_wait_s: int = 10) -> Callable
         wait=wait_exponential_jitter(max=max_wait_s),
         retry=retry_if_exception_type(HTTPRetryableError),
         before_sleep=_log_retry_attempt,
-    )  # type: ignore[return-value]
+    )
 
 
 __all__ = [

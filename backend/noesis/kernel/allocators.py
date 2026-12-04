@@ -21,7 +21,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from .interrupts import Interrupt, InterruptCode
@@ -76,8 +76,15 @@ class QuotaEnvelope:
         return self.hard_tokens_by_zone.get(zone, zone.default_hard_tokens)
 
 
-class OOMInterrupt(Interrupt):
-    """Specialisation for OOMs (adds zone + current/requested/hard tokens)."""
+class OOMInterrupt(Exception):
+    """Raised by :meth:`MemoryAllocator.malloc` on a hard-cap breach.
+
+    Carries the ``mem.oom`` :class:`Interrupt` (zone + current/requested/hard
+    tokens in its payload) as :attr:`interrupt`, so the caller can deliver it
+    to the agent's IRQ inbox.  It cannot subclass :class:`Interrupt` itself:
+    ``Interrupt`` is a slotted dataclass and Python forbids combining its
+    instance layout with ``BaseException``'s.
+    """
 
     def __init__(
         self,
@@ -88,7 +95,7 @@ class OOMInterrupt(Interrupt):
         current_tokens: int,
         hard_tokens: int,
     ) -> None:
-        super().__init__(
+        self.interrupt = Interrupt(
             code=InterruptCode.OOM,
             source="allocator",
             payload={
@@ -100,6 +107,17 @@ class OOMInterrupt(Interrupt):
                 "shortfall_tokens": max(0, current_tokens + requested_tokens - hard_tokens),
             },
         )
+        super().__init__(
+            f"OOM: agent {agent_id!r} zone {zone.value!r} requested {requested_tokens} tokens with {current_tokens} in use (hard cap {hard_tokens})"
+        )
+
+    @property
+    def code(self) -> InterruptCode:
+        return self.interrupt.code
+
+    @property
+    def payload(self) -> dict[str, Any]:
+        return self.interrupt.payload
 
 
 @dataclass(slots=True)
@@ -168,7 +186,7 @@ class MemoryAllocator:
                 hard_tokens=hard,
             )
             if self._emit_irq is not None:
-                await self._emit_irq(oom)
+                await self._emit_irq(oom.interrupt)
             raise oom
         if not allow_over_soft and current + tokens > quota.soft(zone):
             # Emit a warning-level quota_exceeded IRQ but don't block the alloc.

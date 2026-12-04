@@ -13,7 +13,7 @@ typed layer so callers never have to hand-roll payload dicts:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from qdrant_client import AsyncQdrantClient, models
@@ -69,6 +69,8 @@ class QdrantStore:
     @classmethod
     def from_settings(cls, settings: Settings | None = None) -> QdrantStore:
         settings = settings or get_settings()
+        if not settings.qdrant_url:
+            raise RuntimeError("Qdrant is not configured: set QDRANT_URL to enable it")
         api_key = settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None
         url = str(settings.qdrant_url)
         client = AsyncQdrantClient(url=url, api_key=api_key, prefer_grpc=False)
@@ -143,7 +145,7 @@ class QdrantStore:
                 models.PointStruct(
                     id=str(p.id),
                     vector=p.vector,
-                    payload={**p.payload, "created_at": datetime.utcnow().timestamp()},
+                    payload={**p.payload, "created_at": datetime.now(UTC).timestamp()},
                 )
             )
             if len(batch) >= batch_size:
@@ -170,9 +172,11 @@ class QdrantStore:
         full = self.collection_name(collection)
         if isinstance(filter, dict):
             filter = models.Filter(**filter)
-        results = await self.client.search(
+        # ``AsyncQdrantClient.search`` was removed from qdrant-client;
+        # ``query_points`` is its replacement (available since 1.10).
+        response = await self.client.query_points(
             collection_name=full,
-            query_vector=query_vector,
+            query=query_vector,
             limit=top_k,
             score_threshold=score_threshold,
             query_filter=filter,
@@ -184,9 +188,9 @@ class QdrantStore:
                 id=str(r.id),
                 score=r.score,
                 payload=r.payload or {},
-                vector=list(r.vector) if with_vectors and r.vector is not None else None,
+                vector=_dense_vector(r.vector) if with_vectors else None,
             )
-            for r in results
+            for r in response.points
         ]
 
     async def scroll(
@@ -232,6 +236,13 @@ class QdrantStore:
         full = self.collection_name(collection)
         res = await self.client.count(collection_name=full, exact=True)
         return res.count
+
+
+def _dense_vector(vector: object) -> list[float] | None:
+    """Return the point's vector when it is a single dense vector, else ``None``."""
+    if isinstance(vector, list) and all(isinstance(v, int | float) for v in vector):
+        return [float(v) for v in vector]
+    return None
 
 
 # ---------------------------------------------------------------------------

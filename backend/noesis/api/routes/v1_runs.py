@@ -30,19 +30,22 @@ from noesis.core import ports
 from noesis.types import APIEnvelope, ConversationStatus, Message, MessageRole, PageParams, TaskStatus
 
 if TYPE_CHECKING:
-    from noesis.services.runs import RunManager
+    from collections.abc import AsyncIterator
+
+    from noesis.core.di import Container
+    from noesis.services.runs import RunManager, RunRecord
 
 router = APIRouter(tags=["runs"])
 
 
 def _manager(request: Request) -> RunManager:
-    mgr = getattr(request.app.state, "runs", None)
+    mgr: RunManager | None = getattr(request.app.state, "runs", None)
     if mgr is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "run manager not initialised")
     return mgr
 
 
-async def _container(request: Request):
+async def _container(request: Request) -> Container:
     from noesis.api.routes.v1_m5 import _get_container
 
     return await _get_container(request)
@@ -54,7 +57,7 @@ def _subject(request: Request) -> str:
     return str(get_user(request).id)
 
 
-def _owned_record(request: Request, run_id: UUID) -> Any:
+def _owned_record(request: Request, run_id: UUID) -> RunRecord | None:
     from noesis.api.auth import get_user
 
     record = _manager(request).get(run_id)
@@ -77,7 +80,7 @@ class RunStartReq(BaseModel):
 
 
 @router.post("/runs", response_model=APIEnvelope, status_code=status.HTTP_202_ACCEPTED)
-async def start_run(request: Request, req_id: RequestID, body: RunStartReq):
+async def start_run(request: Request, req_id: RequestID, body: RunStartReq) -> APIEnvelope[object]:
     mgr = _manager(request)
     if body.conversation_id is not None:
         from noesis.api.routes.v1_m5 import owned_conversation
@@ -93,7 +96,7 @@ async def list_runs(
     req_id: RequestID,
     limit: int = Query(default=50, ge=1, le=200),
     conversation_id: UUID | None = Query(default=None),
-):
+) -> APIEnvelope[object]:
     from noesis.api.auth import get_user
 
     mgr = _manager(request)
@@ -150,7 +153,7 @@ async def _archived_run(request: Request, run_id: UUID) -> dict[str, Any] | None
 
 
 @router.get("/runs/{run_id}", response_model=APIEnvelope)
-async def get_run(request: Request, req_id: RequestID, run_id: UUID):
+async def get_run(request: Request, req_id: RequestID, run_id: UUID) -> APIEnvelope[object]:
     record = _owned_record(request, run_id)
     if record is not None:
         return ok_envelope(record.detail(), request_id=req_id)
@@ -161,14 +164,14 @@ async def get_run(request: Request, req_id: RequestID, run_id: UUID):
 
 
 @router.get("/runs/{run_id}/events")
-async def run_events(request: Request, run_id: UUID):
+async def run_events(request: Request, run_id: UUID) -> StreamingResponse:
     mgr = _manager(request)
     if _owned_record(request, run_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Run {run_id} not found")
 
-    async def stream():
-        agen = mgr.subscribe(run_id).__aiter__()
-        pending: asyncio.Task[Any] | None = None
+    async def stream() -> AsyncIterator[str]:
+        agen = mgr.subscribe(run_id)
+        pending: asyncio.Task[dict[str, Any]] | None = None
         try:
             while True:
                 if await request.is_disconnected():
@@ -196,7 +199,7 @@ async def run_events(request: Request, run_id: UUID):
 
 
 @router.post("/runs/{run_id}/cancel", response_model=APIEnvelope)
-async def cancel_run(request: Request, req_id: RequestID, run_id: UUID):
+async def cancel_run(request: Request, req_id: RequestID, run_id: UUID) -> APIEnvelope[object]:
     if _owned_record(request, run_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Run {run_id} not found")
     ok = await _manager(request).cancel(run_id)
@@ -217,7 +220,7 @@ def _workspace_of(request: Request, run_id: UUID) -> Path:
 
 
 @router.get("/runs/{run_id}/files", response_model=APIEnvelope)
-async def run_files(request: Request, req_id: RequestID, run_id: UUID):
+async def run_files(request: Request, req_id: RequestID, run_id: UUID) -> APIEnvelope[object]:
     root = _workspace_of(request, run_id)
     if not root.is_dir():
         return ok_envelope([], request_id=req_id)
@@ -231,7 +234,7 @@ async def run_files(request: Request, req_id: RequestID, run_id: UUID):
 
 
 @router.get("/runs/{run_id}/files/content", response_model=APIEnvelope)
-async def run_file_content(request: Request, req_id: RequestID, run_id: UUID, path: str = Query(min_length=1)):
+async def run_file_content(request: Request, req_id: RequestID, run_id: UUID, path: str = Query(min_length=1)) -> APIEnvelope[object]:
     root = _workspace_of(request, run_id).resolve()
     target = (root / path).resolve()
     if root != target and root not in target.parents:
@@ -259,7 +262,7 @@ class ChatReq(BaseModel):
 
 
 @router.post("/conversations/{conversation_id}/chat", response_model=APIEnvelope, status_code=status.HTTP_202_ACCEPTED)
-async def chat(request: Request, req_id: RequestID, conversation_id: UUID, body: ChatReq):
+async def chat(request: Request, req_id: RequestID, conversation_id: UUID, body: ChatReq) -> APIEnvelope[object]:
     from noesis.api.routes.v1_m5 import owned_conversation
 
     container = await _container(request)
@@ -291,13 +294,13 @@ async def chat(request: Request, req_id: RequestID, conversation_id: UUID, body:
 
 
 @router.get("/llm/status", response_model=APIEnvelope)
-async def llm_status(request: Request, req_id: RequestID):
+async def llm_status(request: Request, req_id: RequestID) -> APIEnvelope[object]:
     st = getattr(request.app.state, "llm_status", None) or {"enabled": False, "reason": "not configured"}
     return ok_envelope(st, request_id=req_id)
 
 
 @router.post("/llm/probe", response_model=APIEnvelope)
-async def llm_probe(request: Request, req_id: RequestID):
+async def llm_probe(request: Request, req_id: RequestID) -> APIEnvelope[object]:
     from noesis.api.auth import get_user
     from noesis.config import get_settings
 

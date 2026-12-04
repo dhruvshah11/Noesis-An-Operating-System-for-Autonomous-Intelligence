@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from httpx import AsyncClient, HTTPError
 
 from noesis.llm._retry import TRANSIENT_HTTP_STATUSES, HTTPRetryableError, with_provider_retry
-from noesis.llm.base import BaseProvider
+from noesis.llm.base import DEFAULT_MAX_TOKENS, DEFAULT_TEMPERATURE, DEFAULT_TIMEOUT_S, BaseProvider
 from noesis.types import ChatMessage, MessageRole, ProviderResponse, ProviderType, TokenUsage
 
 
@@ -22,7 +22,7 @@ def _part_for(message: ChatMessage) -> dict:
             }
         }
     if message.tool_calls:
-        parts = []
+        parts: list[dict[str, object]] = []
         if message.content:
             parts.append({"text": message.content})
         for tc in message.tool_calls:
@@ -70,8 +70,17 @@ def _tools_to_gemini(tools: list[dict] | None) -> dict | None:
 class GeminiProvider(BaseProvider):
     provider_id = "gemini"
 
-    def __init__(self, *, api_key: str, **kwargs: object) -> None:
-        super().__init__(**kwargs)
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        temperature: float = DEFAULT_TEMPERATURE,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
+        timeout: float = DEFAULT_TIMEOUT_S,
+        **kwargs: object,
+    ) -> None:
+        super().__init__(model=model, temperature=temperature, max_tokens=max_tokens, timeout=timeout, **kwargs)
         self._api_key = api_key
         self._client: AsyncClient | None = None
 

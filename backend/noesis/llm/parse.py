@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
+from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from noesis.logging import get_logger
 
@@ -156,21 +157,29 @@ def validate_structured[T: BaseModel](model_cls: type[T], candidate: str) -> T:
     """
     if not candidate:
         # Synthesise a clear error rather than letting JSON decode fail obscurely.
+        # ``type`` must be a pydantic-core error type or a PydanticCustomError;
+        # an arbitrary string such as "empty" makes pydantic-core raise KeyError.
         raise ValidationError.from_exception_data(
             title=model_cls.__name__,
-            line_errors=[{"type": "empty", "loc": ("__root__",), "msg": "LLM produced empty output"}],
+            line_errors=[
+                InitErrorDetails(
+                    type=PydanticCustomError("empty_output", "LLM produced empty output"),
+                    loc=("__root__",),
+                    input=candidate,
+                )
+            ],
         )
 
     # Strict mode: disable coercion so "true"/123 strings don't become bools/ints
     # silently.  We want explicit schemas.
     try:
-        return model_cls.model_validate_json(candidate, strict=True)  # type: ignore[arg-type]
+        return model_cls.model_validate_json(candidate, strict=True)
     except ValidationError:
         # Allow non-strict fallback for models that rely on Pydantic's lenient
         # parsing (e.g. OpenAI tool calls, where the model often returns
         # unquoted numbers inside strings).  We still log to signal drift.
         log.debug("parse.strict_failed_retrying_lenient", model=model_cls.__name__)
-        return model_cls.model_validate_json(candidate)  # type: ignore[arg-type]
+        return model_cls.model_validate_json(candidate)
 
 
 # ---------------------------------------------------------------------------

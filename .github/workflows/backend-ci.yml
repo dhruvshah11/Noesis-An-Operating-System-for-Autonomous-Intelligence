@@ -39,6 +39,23 @@ jobs:
       - name: Ruff format --check
         run: uv run ruff format --check .
 
+  typecheck:
+    name: mypy (strict)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      # The qdrant extra is installed so the optional adapter is checked
+      # against the real client API.
+      - name: Sync (locked)
+        run: uv sync --locked --extra dev --extra qdrant
+      - name: mypy
+        run: uv run mypy noesis
+
   tests:
     name: pytest (full suite)
     strategy:
@@ -55,14 +72,14 @@ jobs:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
       - name: Sync (locked)
-        run: uv sync --locked --extra dev
+        run: uv sync --locked --extra dev --extra qdrant
       - name: Run full test suite
         run: uv run pytest -q
 
   build-wheel:
     name: Build wheel + sdist
     runs-on: ubuntu-latest
-    needs: [lint, tests]
+    needs: [lint, typecheck, tests]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5

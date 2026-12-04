@@ -134,7 +134,9 @@ async def _configure_chat(kernel: Kernel, settings: Settings) -> dict[str, Any]:
         status["reason"] = f"Provider '{settings.default_provider}' unavailable: {exc}"[:400]
         log.warning("llm.provider_build_failed", error=status["reason"])
         return status
-    old = kernel._chat_port
+    # Providers are duck-typed ChatPorts (BaseProvider does not subclass the
+    # port), so compare the previous port by identity as a plain object.
+    old: object = kernel._chat_port
     kernel.register_chat_port(port)  # type: ignore[arg-type]
     if old is not None and old is not port and hasattr(old, "aclose"):
         try:

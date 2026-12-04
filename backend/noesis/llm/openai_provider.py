@@ -9,7 +9,7 @@ from httpx import AsyncClient, HTTPError
 from tenacity import RetryError
 
 from noesis.llm._retry import TRANSIENT_HTTP_STATUSES, HTTPRetryableError, with_provider_retry
-from noesis.llm.base import BaseProvider, EmbeddingProvider
+from noesis.llm.base import DEFAULT_MAX_TOKENS, DEFAULT_TEMPERATURE, DEFAULT_TIMEOUT_S, BaseProvider, EmbeddingProvider
 from noesis.types import (
     ChatMessage,
     Embedding,
@@ -54,9 +54,13 @@ class OpenAIProvider(BaseProvider):
         api_key: str,
         base_url: str | None = None,
         org_id: str | None = None,
+        model: str,
+        temperature: float = DEFAULT_TEMPERATURE,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
+        timeout: float = DEFAULT_TIMEOUT_S,
         **kwargs: object,
     ) -> None:
-        super().__init__(**kwargs)
+        super().__init__(model=model, temperature=temperature, max_tokens=max_tokens, timeout=timeout, **kwargs)
         self._api_key = api_key
         self._base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
         self._org_id = org_id
@@ -160,9 +164,11 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
         *,
         api_key: str,
         base_url: str | None = None,
-        **kwargs: object,
+        model: str,
+        dimensions: int,
+        timeout: float = DEFAULT_TIMEOUT_S,
     ) -> None:
-        super().__init__(**kwargs)
+        super().__init__(model=model, dimensions=dimensions, timeout=timeout)
         self._api_key = api_key
         self._base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
         self._client: AsyncClient | None = None

@@ -13,9 +13,14 @@ from __future__ import annotations
 
 import logging
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from structlog.types import EventDict
 
 from noesis.config import get_settings
 
@@ -38,7 +43,7 @@ def _build_shared_processors() -> list[structlog.types.Processor]:
     ]
 
 
-def _scrub_secrets(_: Any, __: str, event_dict: dict[str, Any]) -> dict[str, Any]:
+def _scrub_secrets(_: Any, __: str, event_dict: EventDict) -> EventDict:
     """Redact well-known secret keys + bearer tokens recursively before emission.
 
     Walks nested dicts + lists so callers like
@@ -71,17 +76,20 @@ def _scrub_secrets(_: Any, __: str, event_dict: dict[str, Any]) -> dict[str, Any
         stripped = v.lstrip()
         return stripped[: len(sentinel_bearer)].lower() == sentinel_bearer
 
-    def walk(node: Any) -> Any:
+    def walk_mapping(node: Mapping[Any, Any]) -> dict[Any, Any]:
+        out: dict[Any, Any] = {}
+        for k, v in node.items():
+            if is_sensitive_key(k) and isinstance(v, (str, bytes)):
+                out[k] = "***REDACTED***"
+            elif isinstance(v, str) and looks_like_bearer(v):
+                out[k] = "***REDACTED_BEARER***"
+            else:
+                out[k] = walk(v)
+        return out
+
+    def walk(node: object) -> object:
         if isinstance(node, dict):
-            out: dict[str, Any] = {}
-            for k, v in node.items():
-                if is_sensitive_key(k) and isinstance(v, (str, bytes)):
-                    out[k] = "***REDACTED***"
-                elif isinstance(v, str) and looks_like_bearer(v):
-                    out[k] = "***REDACTED_BEARER***"
-                else:
-                    out[k] = walk(v)
-            return out
+            return walk_mapping(node)
         if isinstance(node, list):
             return [walk(item) for item in node]
         if isinstance(node, tuple):
@@ -94,7 +102,7 @@ def _scrub_secrets(_: Any, __: str, event_dict: dict[str, Any]) -> dict[str, Any
             return "***REDACTED_BEARER***"
         return node
 
-    return walk(event_dict)  # type: ignore[return-value]
+    return walk_mapping(event_dict)
 
 
 def configure_logging() -> None:

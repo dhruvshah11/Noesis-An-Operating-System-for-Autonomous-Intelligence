@@ -29,8 +29,11 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID, uuid4
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 # ---------------------------------------------------------------------------
 # Data model
@@ -204,8 +207,9 @@ class PdfDocumentParser(DocumentParser):
             text = (page.extract_text() or "").strip()
             if text:
                 pages.append(f"[page {i}]\n{text}")
-        meta = reader.metadata or {}
-        title = str(getattr(meta, "title", None) or meta.get("/Title", "") or hint_filename or "(pdf document)")
+        # ``DocumentInformation.title`` reads the ``/Title`` entry.
+        info = reader.metadata
+        title = str((info.title if info is not None else None) or hint_filename or "(pdf document)")
         return ParsedDocument(
             title=title,
             content="\n\n".join(pages),
@@ -397,6 +401,12 @@ class SearchResult:
     provenance: tuple[bool, bool] = (False, False)  # (from_bm25, from_vector)
 
 
+class VectorSearchFn(Protocol):
+    """Semantic-search callback: ``fn(query, top_k=...) -> [(Fragment, sim_score)]``."""
+
+    def __call__(self, query: str, /, *, top_k: int) -> Iterable[tuple[Fragment, float]]: ...
+
+
 class HybridSearch:
     """Merge BM25 keyword rank + (optional) semantic rank through RRF."""
 
@@ -407,9 +417,9 @@ class HybridSearch:
         # simulate a "perfect" semantic vector rank as BM25-with-embedding-
         # bonus so hybrid == pure BM25 behaviour in tests.  Plugging a
         # VectorStorePort is a one-line setter.
-        self._vector_search: Any = None  # type: ignore[assignment]
+        self._vector_search: VectorSearchFn | None = None
 
-    def set_vector_search(self, fn) -> None:
+    def set_vector_search(self, fn: VectorSearchFn) -> None:
         """Set a ``fn(query, top_k) -> list[(Fragment, sim_score)]`` callback."""
         self._vector_search = fn
 

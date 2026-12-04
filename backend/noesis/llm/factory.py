@@ -20,7 +20,9 @@ from noesis.logging import get_logger
 from noesis.types import ChatMessage, ProviderResponse, ProviderType
 
 if TYPE_CHECKING:  # pragma: no cover
-    from collections.abc import Sequence
+    from collections.abc import AsyncIterator, Sequence
+
+    from pydantic import SecretStr
 
     from noesis.llm.base import EmbeddingProvider
 
@@ -37,10 +39,12 @@ def _is_http_5xx(exc: BaseException) -> bool:
     return False
 
 
-def _require_credentials(provider: str, key_value: str | None, env_var: str) -> None:
-    """Raise a helpful error if a required credential is missing."""
+def _require_credentials(provider: str, secret: SecretStr | None, env_var: str) -> str:
+    """Return the secret's value, or raise a helpful error if it is missing or empty."""
+    key_value = secret.get_secret_value() if secret is not None else ""
     if not key_value:
         raise RuntimeError(f"Cannot create {provider!r} provider: credential {env_var} is not set. Add it to your `.env` file or environment.")
+    return key_value
 
 
 class FailoverProvider(BaseProvider):
@@ -48,8 +52,15 @@ class FailoverProvider(BaseProvider):
 
     provider_id = "failover"
 
-    def __init__(self, primary: BaseProvider, fallback: BaseProvider, **kwargs: object) -> None:
-        super().__init__(model=primary.model, **{k: v for k, v in kwargs.items() if k not in {"model"}})
+    def __init__(self, primary: BaseProvider, fallback: BaseProvider) -> None:
+        # Mirror the primary's settings so introspection (``.model``,
+        # ``.temperature`` …) reports what the wrapped call actually uses.
+        super().__init__(
+            model=primary.model,
+            temperature=primary.temperature,
+            max_tokens=primary.max_tokens,
+            timeout=primary.timeout,
+        )
         self._primary = primary
         self._fallback = fallback
         self.fallback_triggered = False
@@ -126,7 +137,7 @@ class FailoverProvider(BaseProvider):
         tools: list[dict] | None = None,
         system_prompt: str | None = None,
         **override_kwargs: object,
-    ) -> object:
+    ) -> AsyncIterator[str]:
         try:
             async for chunk in self._primary.chat_stream(
                 messages,
@@ -168,7 +179,6 @@ def _build_raw_provider(
     model: str | None = None,
     temperature: float | None = None,
     max_tokens: int | None = None,
-    **kwargs: object,
 ) -> BaseProvider:
     """Instantiate a concrete :class:`BaseProvider` by name (no failover wrapper)."""
     settings = get_settings()
@@ -181,43 +191,40 @@ def _build_raw_provider(
     if provider_type is ProviderType.OPENAI:
         from noesis.llm.openai_provider import OpenAIProvider
 
-        _require_credentials("openai", settings.openai_api_key and settings.openai_api_key.get_secret_value(), "OPENAI_API_KEY")
+        api_key = _require_credentials("openai", settings.openai_api_key, "OPENAI_API_KEY")
         return OpenAIProvider(
             model=effective_model,
             temperature=effective_temperature,
             max_tokens=effective_max_tokens,
             timeout=timeout,
-            api_key=settings.openai_api_key.get_secret_value() if settings.openai_api_key else None,
+            api_key=api_key,
             base_url=str(settings.openai_base_url) if settings.openai_base_url else None,
             org_id=settings.openai_org_id,
-            **kwargs,
         )
 
     if provider_type is ProviderType.ANTHROPIC:
         from noesis.llm.anthropic_provider import AnthropicProvider
 
-        _require_credentials("anthropic", settings.anthropic_api_key and settings.anthropic_api_key.get_secret_value(), "ANTHROPIC_API_KEY")
+        api_key = _require_credentials("anthropic", settings.anthropic_api_key, "ANTHROPIC_API_KEY")
         return AnthropicProvider(
             model=effective_model,
             temperature=effective_temperature,
             max_tokens=effective_max_tokens,
             timeout=timeout,
-            api_key=settings.anthropic_api_key.get_secret_value() if settings.anthropic_api_key else None,
+            api_key=api_key,
             base_url=str(settings.anthropic_base_url) if settings.anthropic_base_url else None,
-            **kwargs,
         )
 
     if provider_type is ProviderType.GEMINI:
         from noesis.llm.gemini_provider import GeminiProvider
 
-        _require_credentials("gemini", settings.google_api_key and settings.google_api_key.get_secret_value(), "GOOGLE_API_KEY")
+        api_key = _require_credentials("gemini", settings.google_api_key, "GOOGLE_API_KEY")
         return GeminiProvider(
             model=effective_model,
             temperature=effective_temperature,
             max_tokens=effective_max_tokens,
             timeout=timeout,
-            api_key=settings.google_api_key.get_secret_value() if settings.google_api_key else None,
-            **kwargs,
+            api_key=api_key,
         )
 
     if provider_type is ProviderType.OLLAMA:
@@ -229,21 +236,19 @@ def _build_raw_provider(
             max_tokens=effective_max_tokens,
             timeout=timeout,
             base_url=str(settings.ollama_base_url),
-            **kwargs,
         )
 
     if provider_type is ProviderType.OPENROUTER:
         from noesis.llm.openrouter_provider import OpenRouterProvider
 
-        _require_credentials("openrouter", settings.openrouter_api_key and settings.openrouter_api_key.get_secret_value(), "OPENROUTER_API_KEY")
+        api_key = _require_credentials("openrouter", settings.openrouter_api_key, "OPENROUTER_API_KEY")
         return OpenRouterProvider(
             model=effective_model,
             temperature=effective_temperature,
             max_tokens=effective_max_tokens,
             timeout=timeout,
-            api_key=settings.openrouter_api_key.get_secret_value() if settings.openrouter_api_key else None,
+            api_key=api_key,
             base_url=str(settings.openrouter_base_url),
-            **kwargs,
         )
 
     if provider_type is ProviderType.LLAMACPP:
@@ -256,7 +261,6 @@ def _build_raw_provider(
             timeout=timeout,
             api_key="llamacpp-no-key-required",
             base_url=str(settings.llamacpp_base_url),
-            **kwargs,
         )
 
     raise AssertionError(f"Unhandled provider {provider_type!r}")  # pragma: no cover
@@ -269,7 +273,6 @@ def get_provider(
     temperature: float | None = None,
     max_tokens: int | None = None,
     use_fallback: bool = True,
-    **kwargs: object,
 ) -> BaseProvider:
     """Instantiate a concrete :class:`BaseProvider` by name with failover support.
 
@@ -278,7 +281,7 @@ def get_provider(
     retries on ConnectionError / HTTP 5xx.
     """
     settings = get_settings()
-    primary = _build_raw_provider(provider, model=model, temperature=temperature, max_tokens=max_tokens, **kwargs)
+    primary = _build_raw_provider(provider, model=model, temperature=temperature, max_tokens=max_tokens)
     if not use_fallback:
         return primary
     primary_type = ProviderType(provider or settings.default_provider)
@@ -286,7 +289,7 @@ def get_provider(
     if fallback_type == primary_type:
         return primary
     try:
-        fallback = _build_raw_provider(fallback_type, model=model, temperature=temperature, max_tokens=max_tokens, **kwargs)
+        fallback = _build_raw_provider(fallback_type, model=model, temperature=temperature, max_tokens=max_tokens)
     except Exception as exc:
         log.warning("llm.fallback_build_failed", fallback=fallback_type.value, error=str(exc)[:200])
         return primary
@@ -308,12 +311,12 @@ def get_embedding_provider(
     if provider_type is ProviderType.OPENAI:
         from noesis.llm.openai_provider import OpenAIEmbeddingProvider
 
-        _require_credentials("openai", settings.openai_api_key and settings.openai_api_key.get_secret_value(), "OPENAI_API_KEY")
+        api_key = _require_credentials("openai", settings.openai_api_key, "OPENAI_API_KEY")
         return OpenAIEmbeddingProvider(
             model=effective_model,
             dimensions=effective_dims,
             timeout=settings.timeout,
-            api_key=settings.openai_api_key.get_secret_value() if settings.openai_api_key else None,
+            api_key=api_key,
             base_url=str(settings.openai_base_url) if settings.openai_base_url else None,
         )
 
