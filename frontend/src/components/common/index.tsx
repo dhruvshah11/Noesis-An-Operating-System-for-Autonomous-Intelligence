@@ -115,12 +115,14 @@ const STATUS_VARIANT: Record<string, "emerald" | "amber" | "rose" | "brand" | "d
   fail: "rose",
   cancelled: "default",
   archived: "default",
+  disabled: "default",
 };
 
 const STATUS_LABEL: Record<string, string> = {
   needs_review: "Needs review",
   awaiting_input: "Needs input",
   signoff: "Signed off",
+  disabled: "Not configured",
 };
 
 export function StatusPill({ status, className }: { readonly status: string | null | undefined; readonly className?: string }): JSX.Element {
