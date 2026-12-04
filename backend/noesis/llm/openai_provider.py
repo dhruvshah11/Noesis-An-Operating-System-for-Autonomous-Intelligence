@@ -60,8 +60,8 @@ class OpenAIProvider(BaseProvider):
         self._api_key = api_key
         self._base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
         self._org_id = org_id
-        # One shared AsyncClient per provider instance: enables HTTP/2 connection
-        # pooling across calls (10–30% latency win on successive calls).
+        # One shared AsyncClient per provider instance: reuses pooled connections
+        # across calls (keep-alive saves a handshake per request).
         # Created lazily on first use so unit tests that only instantiate the
         # provider never open sockets.
         self._client: AsyncClient | None = None
@@ -72,9 +72,7 @@ class OpenAIProvider(BaseProvider):
 
     def _get_client(self) -> AsyncClient:
         if self._client is None:
-            # ``http2=True`` is safe fallback: httpx falls back to HTTP/1.1
-            # gracefully for older endpoints.
-            self._client = AsyncClient(timeout=self.timeout, http2=True)
+            self._client = AsyncClient(timeout=self.timeout)
         return self._client
 
     async def aclose(self) -> None:
@@ -171,7 +169,7 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
 
     def _get_client(self) -> AsyncClient:
         if self._client is None:
-            self._client = AsyncClient(timeout=self.timeout, http2=True)
+            self._client = AsyncClient(timeout=self.timeout)
         return self._client
 
     async def aclose(self) -> None:

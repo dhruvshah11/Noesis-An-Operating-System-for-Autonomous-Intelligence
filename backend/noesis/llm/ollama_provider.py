@@ -45,7 +45,7 @@ class OllamaProvider(BaseProvider):
 
     def _get_client(self) -> AsyncClient:
         if self._client is None:
-            self._client = AsyncClient(timeout=self.timeout, http2=True)
+            self._client = AsyncClient(timeout=self.timeout)
         return self._client
 
     async def aclose(self) -> None:
@@ -163,7 +163,7 @@ class OllamaEmbeddingProvider(EmbeddingProvider):
 
     def _get_client(self) -> AsyncClient:
         if self._client is None:
-            self._client = AsyncClient(timeout=self.timeout, http2=True)
+            self._client = AsyncClient(timeout=self.timeout)
         return self._client
 
     async def aclose(self) -> None:
