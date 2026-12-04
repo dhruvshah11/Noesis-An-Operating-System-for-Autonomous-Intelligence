@@ -22,7 +22,7 @@ from __future__ import annotations
 import string
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, ClassVar
+from typing import Any
 
 from noesis.logging import get_logger
 
@@ -116,8 +116,7 @@ class PromptRegistry:
 # is a real one that will be used by the corresponding agent in M1.
 # ---------------------------------------------------------------------------
 
-registry: ClassVar[PromptRegistry] = PromptRegistry()  # type: ignore[assignment]
-registry = PromptRegistry()
+registry: PromptRegistry = PromptRegistry()
 
 
 # --- Common system messages ------------------------------------------------

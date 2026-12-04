@@ -45,6 +45,8 @@ from noesis.types import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from noesis.agents.llm import AgentLLM, KernelSyscalls
 
 # ---------------------------------------------------------------------------
@@ -435,8 +437,9 @@ class ReflectionAgent(Agent):
                     evidence={"source": "llm"},
                 )
             )
+        raw_conf = data.get("confidence")
         try:
-            llm_conf = float(data.get("confidence"))
+            llm_conf = float(raw_conf) if raw_conf is not None else base.confidence
         except (TypeError, ValueError):
             llm_conf = base.confidence
         tool_penalty = 0.2 * sum(1 for m in mistakes if m.kind == "tool_failures")
@@ -581,10 +584,10 @@ class CodingAgent(Agent):
         snip_lines = [ln.rstrip() for ln in snippet.splitlines() if ln.strip()]
         if not snip_lines:
             return 0
-        best_idx, best_score = 0, -1
+        best_idx, best_score = 0, -1.0
         for i in range(len(lines)):
             window = lines[i : i + len(snip_lines)]
-            score = 0
+            score = 0.0
             for a, b in zip(window, snip_lines, strict=False):
                 if a.rstrip() == b:
                     score += 5
@@ -990,7 +993,7 @@ class PlannerAgent(Agent):
 
     # -- seed helper: mulberry32 (parity with frontend Vitest seeded mocks) -
     @staticmethod
-    def _rng(seed: int):
+    def _rng(seed: int) -> Callable[[], float]:
         state = seed & 0xFFFFFFFF
 
         def _next() -> float:
@@ -1130,24 +1133,40 @@ class PlannerAgent(Agent):
                     deps = [uuid5(NOESIS_NAMESPACE_PLAN, f"step:{seed_str}:{j}") for j in dep_indices]
                 else:
                     deps = [steps[j].id for j in dep_indices]
-            step_kwargs = dict(
-                index=i,
-                description=description,
-                assigned_agent=assigned,
-                dependencies=deps,
-                tool_hints=(
-                    ["web_fetch"]
-                    if assigned == AgentType.RESEARCH
-                    else (["files", "shell"] if assigned == AgentType.CODING else (["files", "list"] if assigned == AgentType.RAG else []))
-                ),
-                rag_query=(" ".join(tokens[:4]) if assigned in (AgentType.RAG, AgentType.MEMORY, AgentType.RESEARCH) else None),
-                status=TaskStatus.PENDING,
-                confidence=round(max(0.05, confidence), 3),
+            tool_hints = (
+                ["web_fetch"]
+                if assigned == AgentType.RESEARCH
+                else (["files", "shell"] if assigned == AgentType.CODING else (["files", "list"] if assigned == AgentType.RAG else []))
             )
+            rag_query = " ".join(tokens[:4]) if assigned in (AgentType.RAG, AgentType.MEMORY, AgentType.RESEARCH) else None
+            step_confidence = round(max(0.05, confidence), 3)
             if is_deterministic:
-                steps.append(PlanStep.deterministic(seed=seed_str, **step_kwargs))
+                steps.append(
+                    PlanStep.deterministic(
+                        seed=seed_str,
+                        index=i,
+                        description=description,
+                        assigned_agent=assigned,
+                        dependencies=deps,
+                        tool_hints=tool_hints,
+                        rag_query=rag_query,
+                        status=TaskStatus.PENDING,
+                        confidence=step_confidence,
+                    )
+                )
             else:
-                steps.append(PlanStep(**step_kwargs))
+                steps.append(
+                    PlanStep(
+                        index=i,
+                        description=description,
+                        assigned_agent=assigned,
+                        dependencies=deps,
+                        tool_hints=tool_hints,
+                        rag_query=rag_query,
+                        status=TaskStatus.PENDING,
+                        confidence=step_confidence,
+                    )
+                )
         # Append final reflection step (depends on all workers)
         if is_deterministic:
             final_deps = [uuid5(NOESIS_NAMESPACE_PLAN, f"step:{seed_str}:{j}") for j in range(len(steps))]
@@ -1456,7 +1475,7 @@ class MemoryAgent(Agent):
 
     def run(self, state: dict[str, Any], ctx: AgentRunContext) -> dict[str, Any]:
         goal = str(state.get("query") or state.get("goal") or "")
-        explicit_op: str | None = state.get("operation")  # type: ignore[assignment]
+        explicit_op: str | None = state.get("operation")
         op = self._detect_op(str(state.get("step_description") or goal), explicit_op)
         if goal and op in {"recall", "store"} and ctx is not None and ctx.syscalls is not None:
             try:
@@ -2018,8 +2037,11 @@ class CriticAgent(Agent):
             raise LLMUnavailable("critic JSON had no scores")
         dims: dict[str, float] = {}
         for axis in self._AXES:
+            axis_raw = scores_raw.get(axis)
+            if axis_raw is None:
+                continue
             try:
-                dims[axis] = round(max(0.0, min(1.0, float(scores_raw.get(axis)))), 3)
+                dims[axis] = round(max(0.0, min(1.0, float(axis_raw))), 3)
             except (TypeError, ValueError):
                 continue
         if len(dims) < 3:
@@ -2446,9 +2468,8 @@ class OrchestratorAgent(Agent):
             workers = [AgentType.RESEARCH.value, AgentType.RAG.value, AgentType.MEMORY.value]
             if any(k in goal.lower() for k in ("code", "patch", "test")):
                 workers = [AgentType.CODING.value, AgentType.REFLECTION.value, AgentType.CRITIC.value]
-            # Ensure unique + deterministic
-            seen: set[str] = set()
-            workers = [w for w in workers if not (w in seen or seen.add(w))]
+            # Ensure unique + deterministic (dict preserves first-seen order)
+            workers = list(dict.fromkeys(workers))
         if not workers:
             return _add_result_status(
                 state,

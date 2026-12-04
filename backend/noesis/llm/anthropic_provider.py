@@ -7,7 +7,7 @@ import time
 from httpx import AsyncClient, HTTPError
 
 from noesis.llm._retry import TRANSIENT_HTTP_STATUSES, HTTPRetryableError, with_provider_retry
-from noesis.llm.base import BaseProvider
+from noesis.llm.base import DEFAULT_MAX_TOKENS, DEFAULT_TEMPERATURE, DEFAULT_TIMEOUT_S, BaseProvider
 from noesis.types import (
     ChatMessage,
     MessageRole,
@@ -81,8 +81,18 @@ def _tools_to_anthropic(tools: list[dict] | None) -> list[dict] | None:
 class AnthropicProvider(BaseProvider):
     provider_id = "anthropic"
 
-    def __init__(self, *, api_key: str, base_url: str | None = None, **kwargs: object) -> None:
-        super().__init__(**kwargs)
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        base_url: str | None = None,
+        model: str,
+        temperature: float = DEFAULT_TEMPERATURE,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
+        timeout: float = DEFAULT_TIMEOUT_S,
+        **kwargs: object,
+    ) -> None:
+        super().__init__(model=model, temperature=temperature, max_tokens=max_tokens, timeout=timeout, **kwargs)
         self._api_key = api_key
         self._base_url = (base_url or "https://api.anthropic.com/v1").rstrip("/")
         self._client: AsyncClient | None = None

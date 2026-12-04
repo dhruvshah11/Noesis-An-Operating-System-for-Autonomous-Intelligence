@@ -89,7 +89,8 @@ def _fetch(url: str, timeout_s: float = 30.0) -> bytes:
 
     req = Request(url, headers={"User-Agent": "noesis-eval/1.0"})
     with urlopen(req, timeout=timeout_s) as resp:
-        return resp.read()
+        body: bytes = resp.read()
+    return body
 
 
 def load_humaneval(path: str | Path | None = None, *, cache_dir: Path | None = None) -> Dataset:
@@ -183,7 +184,7 @@ _FENCE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL)
 
 def extract_code(text: str) -> str:
     """Pull Python out of a model reply (last fenced block, else the raw text)."""
-    blocks = _FENCE.findall(text or "")
+    blocks: list[str] = _FENCE.findall(text or "")
     if blocks:
         # Prefer the longest block: models sometimes add a short usage example.
         return max(blocks, key=len).strip() + "\n"
@@ -433,7 +434,7 @@ def mcnemar_exact(b: int, c: int) -> float:
     if n == 0:
         return 1.0
     k = min(b, c)
-    tail = sum(math.comb(n, i) for i in range(k + 1)) / (2**n)
+    tail = sum(math.comb(n, i) for i in range(k + 1)) / (1 << n)
     return min(1.0, 2 * tail)
 
 
