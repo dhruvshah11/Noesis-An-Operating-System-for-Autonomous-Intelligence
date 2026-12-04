@@ -28,7 +28,7 @@ from noesis.config import get_settings
 from noesis.kernel.capabilities import CapabilityToken  # noqa: F401  (re-exported signature compat)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
 
 class CapabilityTokenPayload(BaseModel):
@@ -148,7 +148,7 @@ async def _signed_in_user(request: Request) -> bool:
     return True
 
 
-def requires_capabilities(*required: str) -> Callable[..., None]:
+def requires_capabilities(*required: str) -> Callable[..., Awaitable[None]]:
     """FastAPI `Depends` factory — assert the caller holds all listed capabilities.
 
     Usage::

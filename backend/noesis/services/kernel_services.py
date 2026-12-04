@@ -71,6 +71,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from noesis.agents.llm import AgentLLM
+    from noesis.core.di import Container
     from noesis.core.ports import (
         ConversationRepositoryPort,
         IdGenPort,
@@ -385,7 +386,7 @@ class AgentSvc:
     def _cost(self, tokens_in: int, tokens_out: int, model: str | None) -> float:
         if not model or self._kernel is None:
             return 0.0
-        for profile in getattr(self._kernel._router, "_profiles", []):
+        for profile in self._kernel._router._profiles:
             if profile.model_id == model:
                 return tokens_in / 1000 * profile.input_cost_per_1k + tokens_out / 1000 * profile.output_cost_per_1k
         return 0.0
@@ -856,7 +857,7 @@ class AgentSvc:
 # ---------------------------------------------------------------------------
 
 
-async def build_services_from_container(container) -> tuple[PlannerSvc, AgentSvc]:
+async def build_services_from_container(container: Container) -> tuple[PlannerSvc, AgentSvc]:
     """Construct PlannerSvc + AgentSvc from a DI Container."""
     from noesis.core import ports
     from noesis.kernel import Kernel

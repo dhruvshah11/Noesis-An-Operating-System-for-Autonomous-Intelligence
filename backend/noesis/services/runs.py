@@ -27,7 +27,8 @@ from noesis.logging import get_logger
 from noesis.types import ConversationStatus, Message, MessageRole, PageParams
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    import builtins
+    from collections.abc import AsyncGenerator
 
     from noesis.core.ports import ConversationRepositoryPort, MessageRepositoryPort
     from noesis.services.kernel_services import AgentSvc, PlannerSvc
@@ -117,7 +118,7 @@ class RunManager:
     def get(self, run_id: UUID) -> RunRecord | None:
         return self._records.get(run_id)
 
-    def list(self, *, limit: int = 50, user_id: str | None = None, conversation_id: UUID | None = None) -> list[RunRecord]:
+    def list(self, *, limit: int = 50, user_id: str | None = None, conversation_id: UUID | None = None) -> builtins.list[RunRecord]:
         rows = [
             r
             for r in reversed(self._records.values())
@@ -125,7 +126,7 @@ class RunManager:
         ]
         return rows[:limit]
 
-    def active(self) -> list[RunRecord]:
+    def active(self) -> builtins.list[RunRecord]:
         return [r for r in self._records.values() if r.status not in TERMINAL]
 
     # -- lifecycle ---------------------------------------------------------
@@ -174,7 +175,7 @@ class RunManager:
 
     # -- event stream ------------------------------------------------------
 
-    async def subscribe(self, run_id: UUID) -> AsyncIterator[dict[str, Any]]:
+    async def subscribe(self, run_id: UUID) -> AsyncGenerator[dict[str, Any], None]:
         """Replay past events, then stream live ones until the run ends."""
         record = self._records.get(run_id)
         if record is None:
@@ -188,10 +189,10 @@ class RunManager:
             if record.status in TERMINAL:
                 return
             while True:
-                ev = await queue.get()
-                if ev is None:
+                live = await queue.get()
+                if live is None:
                     return
-                yield ev
+                yield live
         finally:
             with contextlib.suppress(ValueError):
                 record._listeners.remove(queue)
