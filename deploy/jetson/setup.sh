@@ -36,6 +36,14 @@ else
 fi
 command -v docker >/dev/null || die "Docker is required (it ships with JetPack; otherwise: sudo apt install docker.io)."
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is required: sudo apt install docker-compose-plugin"
+# Check daemon access now, not after the model downloads: on a fresh JetPack
+# install the user is usually not in the docker group yet.
+if ! DOCKER_ERR=$(docker info 2>&1 >/dev/null); then
+  case "$DOCKER_ERR" in
+    *"permission denied"*) die "Your user cannot use Docker yet. Run: sudo usermod -aG docker \$USER && newgrp docker   (or log out and back in), then re-run this script." ;;
+    *) die "Docker is not running. Start it with: sudo systemctl enable --now docker   (error: ${DOCKER_ERR%%$'\n'*})" ;;
+  esac
+fi
 
 MEM_GB=$(awk '/MemTotal/ {printf "%d", $2/1024/1024 + 0.5}' /proc/meminfo)
 SWAP_GB=$(awk '/SwapTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)
