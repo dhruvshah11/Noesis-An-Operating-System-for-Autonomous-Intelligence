@@ -96,12 +96,15 @@ To restart the stack later (data, accounts and documents are kept in Docker volu
 cd ~/noesis/deploy/jetson && docker compose --env-file .env up -d
 ```
 
-## Running the evaluation on the board
+## Checking the install and running the evaluation
 
-The backend image ships the evaluation scripts and uses the board's model and Ollama. From `deploy/jetson`:
+`test.sh` does both with one command each (it uses `sudo docker` by itself if your user cannot use Docker yet):
 
 ```bash
-docker compose --env-file .env exec backend python scripts/eval_codegen.py --benchmark humaneval --system baseline --temperature 0 --outdir /app/eval
+./test.sh check        # containers, database, model, dashboard, and the model's speed in tokens/s
+./test.sh quick-eval   # 5 HumanEval tasks through Noesis (~5-10 min): a smoke test
+./test.sh eval         # full HumanEval: baseline, then Noesis, then the statistical comparison
+./test.sh eval mbpp    # the same for MBPP
 ```
 
-Repeat with `--system noesis`, then with `--benchmark mbpp`; copy the results out with `docker compose cp backend:/app/eval ./eval-results`. See [`docs/eval/README.md`](../../docs/eval/README.md) for the statistics and how to compare runs.
+`eval` takes hours on an Orin Nano. To keep it running after the terminal closes, start it as `nohup ./test.sh eval > eval.log 2>&1 &` and follow it with `tail -f eval.log`. Results are copied to `deploy/jetson/eval-results/` (ignored by git) and the end of the run prints pass@1 for both systems. See [`docs/eval/README.md`](../../docs/eval/README.md) for what the numbers mean.
