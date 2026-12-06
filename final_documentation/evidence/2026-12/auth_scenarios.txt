@@ -1,0 +1,10 @@
+first-run registration (admin)|201|token pair returned
+login ok|200|token pair returned
+me with access token|200|claims returned
+me without token|401|missing bearer token
+me with tampered token|401|invalid token: jwt signature mismatch
+me with refresh token (wrong use)|401|invalid token: jwt token_use must be 'access'
+refresh ok|200|token pair returned
+login unknown user|401|invalid credentials
+login validation error (short password)|422|Request validation failed
+7 logins with wrong password|401/401/401/401/429/429/429|

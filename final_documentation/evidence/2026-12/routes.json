@@ -1,0 +1,458 @@
+[
+[
+"GET",
+"/v1/health/livez",
+"Livez",
+"open",
+200,
+"v1"
+],
+[
+"GET",
+"/v1/health/readyz",
+"Readyz",
+"open",
+200,
+"v1"
+],
+[
+"GET",
+"/v1/health",
+"Health",
+"open",
+200,
+"v1"
+],
+[
+"GET",
+"/v1/auth/status",
+"Auth Status",
+"open",
+200,
+"v1"
+],
+[
+"POST",
+"/v1/auth/register",
+"Register",
+"open",
+422,
+"v1"
+],
+[
+"POST",
+"/v1/auth/login",
+"Login",
+"open",
+422,
+"v1"
+],
+[
+"GET",
+"/v1/auth/me",
+"Me",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/auth/refresh",
+"Refresh",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/metrics",
+"Prometheus scrape endpoint (root /metrics mount)",
+"open",
+200,
+"v1"
+],
+[
+"GET",
+"/v1/metrics_json",
+"JSON metrics snapshot",
+"open",
+200,
+"v1"
+],
+[
+"GET",
+"/v1/observability/summary",
+"Observability Summary",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/kernel/state",
+"Kernel State",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/kernel/stats",
+"Kernel Stats",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/kernel/traces",
+"Kernel Traces",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/conversations",
+"List Conversations",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/conversations",
+"Create Conversation",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/conversations/{conversation_id}",
+"Get Conversation",
+"JWT",
+401,
+"v1"
+],
+[
+"PATCH",
+"/v1/conversations/{conversation_id}",
+"Patch Conversation",
+"JWT",
+401,
+"v1"
+],
+[
+"DELETE",
+"/v1/conversations/{conversation_id}",
+"Delete Conversation",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/conversations/{conversation_id}/messages",
+"List Messages",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/conversations/{conversation_id}/messages",
+"Append Message",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/agents",
+"List Agents",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/agents/invoke",
+"Invoke Agent",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/runs/plan",
+"Plan Goal",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/runs/execute",
+"Execute Plan",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/runs/{run_id}/executions",
+"List Executions",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/documents",
+"List Documents",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/documents",
+"Create Document",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/documents/{document_id}",
+"Get Document",
+"JWT",
+401,
+"v1"
+],
+[
+"DELETE",
+"/v1/documents/{document_id}",
+"Delete Document",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/documents/upload",
+"Upload Document",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/documents/search",
+"Search Documents",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/memory",
+"List Memory",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/memory",
+"Create Memory",
+"JWT",
+401,
+"v1"
+],
+[
+"DELETE",
+"/v1/memory/{memory_id}",
+"Delete Memory",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/memory/query",
+"Query Memory",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/memory/compress",
+"Compress Memory",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/uap/transports",
+"List Uap Transports",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/uap/transports/inproc",
+"Bind Inproc Transport",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/uap/envelope/send",
+"Uap Envelope Send",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/runs",
+"Start Run",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/runs",
+"List Runs",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/runs/{run_id}",
+"Get Run",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/runs/{run_id}/events",
+"Run Events",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/runs/{run_id}/cancel",
+"Cancel Run",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/runs/{run_id}/files",
+"Run Files",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/runs/{run_id}/files/content",
+"Run File Content",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/conversations/{conversation_id}/chat",
+"Chat",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/v1/llm/status",
+"Llm Status",
+"JWT",
+401,
+"v1"
+],
+[
+"POST",
+"/v1/llm/probe",
+"Llm Probe",
+"JWT",
+401,
+"v1"
+],
+[
+"GET",
+"/health/livez",
+"Livez",
+"open",
+200,
+"health"
+],
+[
+"GET",
+"/health/readyz",
+"Readyz",
+"open",
+200,
+"health"
+],
+[
+"GET",
+"/health",
+"Health",
+"open",
+200,
+"health"
+],
+[
+"GET",
+"/llm/benchmark",
+"Llm Benchmark",
+"capability token",
+403,
+"llm"
+],
+[
+"GET",
+"/api/bench/results",
+"Get Bench Results",
+"capability token",
+403,
+"benchmarks"
+],
+[
+"GET",
+"/metrics",
+"Prometheus scrape endpoint (root /metrics mount)",
+"open",
+200,
+"observability"
+],
+[
+"GET",
+"/metrics_json",
+"JSON metrics snapshot",
+"open",
+200,
+"observability"
+]
+]

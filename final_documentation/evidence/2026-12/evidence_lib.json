@@ -1,0 +1,3004 @@
+{
+ "se50_goal_count": 50,
+ "planner_timing": {
+  "n": 150,
+  "mean_ms": 0.367,
+  "p50_ms": 0.2753,
+  "p95_ms": 0.5955,
+  "max_ms": 3.6107
+ },
+ "planner_determinism": {
+  "goals": 50,
+  "runs_per_goal": 3,
+  "goals_with_single_hash": 50
+ },
+ "planner_steps_histogram": {
+  "4": 1,
+  "5": 24,
+  "6": 25
+ },
+ "planner_agent_mix": {
+  "reflection": 109,
+  "coding": 99,
+  "research": 34,
+  "tool": 17,
+  "memory": 10,
+  "rag": 5
+ },
+ "planner_seed_sensitivity": {
+  "goal": "Produce a Rust CLI todo list with add/list/done flags.",
+  "hashes": {
+   "1": "6152dd115e0041f6",
+   "2": "e330b4b538d4fc63",
+   "42": "bcd5e52238d61cd8",
+   "1337": "0470193ffc975551",
+   "9999": "129ff679f494a229"
+  },
+  "unique": 5
+ },
+ "planner_sample_plan": {
+  "goal": "Research capability-based security and write a summary document with citations",
+  "plan": {
+   "id": "b449d0a6-7990-571e-8f3a-56b4a1169d1a",
+   "goal": "Research capability-based security and write a summary document with citations",
+   "steps": [
+    {
+     "id": "bee9408d-d67c-5086-be3d-d5c423575c69",
+     "index": 0,
+     "description": "Gather authoritative sources on security",
+     "assigned_agent": "research",
+     "dependencies": [],
+     "tool_hints": [
+      "web_fetch"
+     ],
+     "rag_query": "research capability based security",
+     "status": 3,
+     "confidence": 0.9,
+     "result": null,
+     "error": null,
+     "started_at": "2026-01-01T00:00:00Z",
+     "finished_at": "2026-01-01T00:00:00Z"
+    },
+    {
+     "id": "4c0c8413-bdf8-51ac-87f1-663541b57a02",
+     "index": 1,
+     "description": "Cross-check claims about research across ≥2 references",
+     "assigned_agent": "research",
+     "dependencies": [
+      "bee9408d-d67c-5086-be3d-d5c423575c69"
+     ],
+     "tool_hints": [
+      "web_fetch"
+     ],
+     "rag_query": "research capability based security",
+     "status": 3,
+     "confidence": 0.9,
+     "result": null,
+     "error": null,
+     "started_at": "2026-01-01T00:00:00Z",
+     "finished_at": "2026-01-01T00:00:00Z"
+    },
+    {
+     "id": "aab1a789-12a3-532f-8e1d-6826ebc316fd",
+     "index": 2,
+     "description": "Extract citations + confidence notes for document",
+     "assigned_agent": "research",
+     "dependencies": [
+      "4c0c8413-bdf8-51ac-87f1-663541b57a02"
+     ],
+     "tool_hints": [
+      "web_fetch"
+     ],
+     "rag_query": "research capability based security",
+     "status": 3,
+     "confidence": 0.9,
+     "result": null,
+     "error": null,
+     "started_at": "2026-01-01T00:00:00Z",
+     "finished_at": "2026-01-01T00:00:00Z"
+    },
+    {
+     "id": "fc46d24c-0707-5a9c-b80e-47d651e26cd7",
+     "index": 3,
+     "description": "Run reflection pass on aggregated outputs; sign-off or trigger replan.",
+     "assigned_agent": "reflection",
+     "dependencies": [
+      "bee9408d-d67c-5086-be3d-d5c423575c69",
+      "4c0c8413-bdf8-51ac-87f1-663541b57a02",
+      "aab1a789-12a3-532f-8e1d-6826ebc316fd"
+     ],
+     "tool_hints": [],
+     "rag_query": null,
+     "status": 3,
+     "confidence": 0.85,
+     "result": null,
+     "error": null,
+     "started_at": "2026-01-01T00:00:00Z",
+     "finished_at": "2026-01-01T00:00:00Z"
+    }
+   ],
+   "reasoning": "Decomposed goal 'Research capability-based security and write a summary document with citations' into 3 steps:\n  · Every step has explicit dependencies (DAG — no cycles).\n  · Worker step confidence is proportional to keyword clarity.\n  · Final step is always ReflectionAgent gate.",
+   "created_at": "2026-01-01T00:00:00Z",
+   "metadata": {
+    "planner_mode": "heuristic",
+    "promotion_report": {
+     "tier_counts": {
+      "T1": 5,
+      "T2": 0,
+      "T3": 0,
+      "T4": 0,
+      "T5": 0,
+      "T6": 0
+     },
+     "provenance_tail_sha": "0000000000000000000000000000000000000000000000000000000000000000",
+     "total_events": 0
+    }
+   }
+  },
+  "seeds": [
+   "research",
+   "capability",
+   "based",
+   "security",
+   "and",
+   "write",
+   "summary",
+   "document"
+  ],
+  "required_capabilities": [
+   "reflection",
+   "research"
+  ],
+  "promotion_report": {
+   "tier_counts": {
+    "T1": 5,
+    "T2": 0,
+    "T3": 0,
+    "T4": 0,
+    "T5": 0,
+    "T6": 0
+   },
+   "provenance_tail_sha": "0000000000000000000000000000000000000000000000000000000000000000",
+   "total_events": 0
+  }
+ },
+ "executor_grid": [
+  {
+   "unmet_high_of_4": 0,
+   "failed_steps_of_6": 0,
+   "confidence": 1.0,
+   "decision": "signoff"
+  },
+  {
+   "unmet_high_of_4": 0,
+   "failed_steps_of_6": 1,
+   "confidence": 0.92,
+   "decision": "signoff"
+  },
+  {
+   "unmet_high_of_4": 0,
+   "failed_steps_of_6": 2,
+   "confidence": 0.84,
+   "decision": "replan"
+  },
+  {
+   "unmet_high_of_4": 0,
+   "failed_steps_of_6": 3,
+   "confidence": 0.76,
+   "decision": "replan"
+  },
+  {
+   "unmet_high_of_4": 1,
+   "failed_steps_of_6": 0,
+   "confidence": 0.75,
+   "decision": "replan"
+  },
+  {
+   "unmet_high_of_4": 1,
+   "failed_steps_of_6": 1,
+   "confidence": 0.67,
+   "decision": "replan"
+  },
+  {
+   "unmet_high_of_4": 1,
+   "failed_steps_of_6": 2,
+   "confidence": 0.59,
+   "decision": "replan"
+  },
+  {
+   "unmet_high_of_4": 1,
+   "failed_steps_of_6": 3,
+   "confidence": 0.51,
+   "decision": "replan"
+  },
+  {
+   "unmet_high_of_4": 2,
+   "failed_steps_of_6": 0,
+   "confidence": 0.5,
+   "decision": "replan"
+  },
+  {
+   "unmet_high_of_4": 2,
+   "failed_steps_of_6": 1,
+   "confidence": 0.42,
+   "decision": "reject"
+  },
+  {
+   "unmet_high_of_4": 2,
+   "failed_steps_of_6": 2,
+   "confidence": 0.34,
+   "decision": "reject"
+  },
+  {
+   "unmet_high_of_4": 2,
+   "failed_steps_of_6": 3,
+   "confidence": 0.26,
+   "decision": "reject"
+  },
+  {
+   "unmet_high_of_4": 3,
+   "failed_steps_of_6": 0,
+   "confidence": 0.25,
+   "decision": "reject"
+  },
+  {
+   "unmet_high_of_4": 3,
+   "failed_steps_of_6": 1,
+   "confidence": 0.17,
+   "decision": "reject"
+  },
+  {
+   "unmet_high_of_4": 3,
+   "failed_steps_of_6": 2,
+   "confidence": 0.09,
+   "decision": "reject"
+  },
+  {
+   "unmet_high_of_4": 3,
+   "failed_steps_of_6": 3,
+   "confidence": 0.01,
+   "decision": "reject"
+  }
+ ],
+ "kernel_capability_cases": [
+  {
+   "case": "K1 zero capabilities -> TOOL_INVOKE(search)",
+   "success": false,
+   "error": "PermDenied[token=6e06fd33-35bb-48d4-9402-a95e29469941 op=tool_invoke target=search]: syscall=tool_invoke",
+   "latency_ms": 0.035
+  },
+  {
+   "case": "K2 TOOL_INVOKE:search -> TOOL_INVOKE(shell)",
+   "success": false,
+   "error": "PermDenied[token=1a2aea15-4de8-4450-a8aa-201e03982dbb op=tool_invoke target=shell]: syscall=tool_invoke",
+   "latency_ms": 0.019
+  },
+  {
+   "case": "K3 TOOL_INVOKE:search -> TOOL_INVOKE(search)",
+   "success": true,
+   "error": "",
+   "latency_ms": 0.023
+  },
+  {
+   "case": "K4 TOOL_INVOKE:s* glob -> TOOL_INVOKE(shell)",
+   "success": true,
+   "error": "",
+   "latency_ms": 0.021
+  },
+  {
+   "case": "K5 MEMORY_READ:* -> MEMORY_WRITE(working)",
+   "success": false,
+   "error": "PermDenied[token=238ebbe4-e844-433e-97fa-53d193d97b7f op=memory_write target=working]: syscall=memory_write",
+   "latency_ms": 0.014
+  },
+  {
+   "case": "K6 MEMORY_WRITE:working -> MEMORY_WRITE(working)",
+   "success": true,
+   "error": "",
+   "latency_ms": 0.059
+  },
+  {
+   "case": "K7 MODEL_INFERENCE:* -> MODEL_ROUTE",
+   "success": true,
+   "error": "",
+   "latency_ms": 0.088
+  },
+  {
+   "case": "K8 MODEL_INFERENCE:* -> SPAWN_AGENT",
+   "success": false,
+   "error": "PermDenied[token=55a95e70-a676-405d-a859-4479f5faf1e1 op=spawn_agent target=*]: syscall=spawn_agent",
+   "latency_ms": 0.013
+  },
+  {
+   "case": "K9 all caps -> RAG_SEARCH (no handler)",
+   "success": false,
+   "error": "knowledge service not installed",
+   "latency_ms": 0.016
+  }
+ ],
+ "kernel_spans_sample": [
+  {
+   "trace_id": "1db267c4-6607-4471-8424-d31dd359af63",
+   "span_id": "7f66b0aa-f430-43fe-b5f4-90c0ecd8a83a",
+   "syscall": "memory_write",
+   "agent_id": "audit-5",
+   "target": "working",
+   "success": true,
+   "denied": false,
+   "latency_ms": 0.059,
+   "error": null,
+   "ts": "2026-12-06T15:52:59.586624+00:00"
+  },
+  {
+   "trace_id": "43039053-fc6f-4170-842b-b99a9fc846ca",
+   "span_id": "22079e66-6d34-4ebb-8290-a45e21cb7a56",
+   "syscall": "model_route",
+   "agent_id": "audit-6",
+   "target": "route",
+   "success": true,
+   "denied": false,
+   "latency_ms": 0.088,
+   "error": null,
+   "ts": "2026-12-06T15:52:59.586802+00:00"
+  },
+  {
+   "trace_id": "f6c35d21-5a76-40c0-93f9-e970dcade5e0",
+   "span_id": "14828203-e0bb-4754-adbc-b166109cc7aa",
+   "syscall": "spawn_agent",
+   "agent_id": "audit-7",
+   "target": "*",
+   "success": false,
+   "denied": true,
+   "latency_ms": 0.013,
+   "error": "PermDenied[token=55a95e70-a676-405d-a859-4479f5faf1e1 op=spawn_agent target=*]: syscall=spawn_agent",
+   "ts": "2026-12-06T15:52:59.586881+00:00"
+  },
+  {
+   "trace_id": "6f22a910-9641-44c9-b68f-caee4129a131",
+   "span_id": "3c18b947-7706-4bac-81fb-28c4656d38cf",
+   "syscall": "rag_search",
+   "agent_id": "audit-8",
+   "target": "*",
+   "success": false,
+   "denied": false,
+   "latency_ms": 0.016,
+   "error": "knowledge service not installed",
+   "ts": "2026-12-06T15:52:59.586960+00:00"
+  }
+ ],
+ "roster_spawn_gating": [
+  {
+   "agent_type": "coding",
+   "class": "CodingAgent",
+   "required_capabilities": [
+    "tool_invoke:files"
+   ],
+   "spawn_with_no_caps_denied": true,
+   "spawn_with_required_caps_allowed": true
+  },
+  {
+   "agent_type": "critic",
+   "class": "CriticAgent",
+   "required_capabilities": [
+    "memory_read:episodic"
+   ],
+   "spawn_with_no_caps_denied": true,
+   "spawn_with_required_caps_allowed": true
+  },
+  {
+   "agent_type": "executor",
+   "class": "ExecutorAgent",
+   "required_capabilities": [
+    "workspace_write:*"
+   ],
+   "spawn_with_no_caps_denied": true,
+   "spawn_with_required_caps_allowed": true
+  },
+  {
+   "agent_type": "judge",
+   "class": "JudgeAgent",
+   "required_capabilities": [
+    "model_inference:judge/*",
+    "memory_read:episodic"
+   ],
+   "spawn_with_no_caps_denied": true,
+   "spawn_with_required_caps_allowed": true
+  },
+  {
+   "agent_type": "memory",
+   "class": "MemoryAgent",
+   "required_capabilities": [
+    "memory_read:*",
+    "memory_write:*",
+    "memory_prune:semantic"
+   ],
+   "spawn_with_no_caps_denied": true,
+   "spawn_with_required_caps_allowed": true
+  },
+  {
+   "agent_type": "orchestrator",
+   "class": "OrchestratorAgent",
+   "required_capabilities": [
+    "spawn_agent:subtask:*"
+   ],
+   "spawn_with_no_caps_denied": true,
+   "spawn_with_required_caps_allowed": true
+  },
+  {
+   "agent_type": "planner",
+   "class": "PlannerAgent",
+   "required_capabilities": [
+    "rag_search:*"
+   ],
+   "spawn_with_no_caps_denied": true,
+   "spawn_with_required_caps_allowed": true
+  },
+  {
+   "agent_type": "rag",
+   "class": "RAGAgent",
+   "required_capabilities": [
+    "rag_search:*",
+    "rag_ingest:workspace:*",
+    "memory_read:semantic"
+   ],
+   "spawn_with_no_caps_denied": true,
+   "spawn_with_required_caps_allowed": true
+  },
+  {
+   "agent_type": "reflection",
+   "class": "ReflectionAgent",
+   "required_capabilities": [
+    "memory_read:*"
+   ],
+   "spawn_with_no_caps_denied": true,
+   "spawn_with_required_caps_allowed": true
+  },
+  {
+   "agent_type": "research",
+   "class": "ResearchAgent",
+   "required_capabilities": [
+    "tool_invoke:web_fetch"
+   ],
+   "spawn_with_no_caps_denied": true,
+   "spawn_with_required_caps_allowed": true
+  },
+  {
+   "agent_type": "supervisor",
+   "class": "SupervisorAgent",
+   "required_capabilities": [
+    "spawn_agent:*",
+    "kill_agent:zombie:*",
+    "admin:status"
+   ],
+   "spawn_with_no_caps_denied": true,
+   "spawn_with_required_caps_allowed": true
+  },
+  {
+   "agent_type": "tool",
+   "class": "ToolAgent",
+   "required_capabilities": [
+    "tool_invoke:*"
+   ],
+   "spawn_with_no_caps_denied": true,
+   "spawn_with_required_caps_allowed": true
+  }
+ ],
+ "tool_registry_cases": [
+  {
+   "tool": "files",
+   "args": {
+    "operation": "list",
+    "path": "."
+   },
+   "permission": "denied",
+   "detail": "PermDenied[token=94176543-1a71-4680-b881-047d62ffc997 op=tool_invoke target=files]: Tool 'files' requires TOOL_INVOKE:files"
+  },
+  {
+   "tool": "files",
+   "args": {
+    "operation": "read",
+    "path": "../../etc/passwd"
+   },
+   "permission": "granted",
+   "success": false,
+   "exit_code": 13,
+   "stdout": "",
+   "stderr": "path escapes allowed root: '../../etc/passwd'",
+   "structured": {}
+  },
+  {
+   "tool": "files",
+   "args": {
+    "operation": "write",
+    "path": "notes/a.txt",
+    "content": "hello"
+   },
+   "permission": "granted",
+   "success": true,
+   "exit_code": 0,
+   "stdout": "wrote 5 bytes → notes/a.txt",
+   "stderr": "",
+   "structured": {}
+  },
+  {
+   "tool": "shell",
+   "args": {
+    "command": "rm -rf /"
+   },
+   "permission": "granted",
+   "success": true,
+   "exit_code": 0,
+   "stdout": "[shell dry-run] would exec: rm -rf /\n[shell dry-run] cwd: /tmp/claude-0/-home-user-Noesis-An-Operating-System-for-Autono",
+   "stderr": "",
+   "structured": {}
+  },
+  {
+   "tool": "python_sandbox",
+   "args": {
+    "code": "import os\nos.listdir('.')"
+   },
+   "permission": "granted",
+   "success": false,
+   "exit_code": 66,
+   "stdout": "",
+   "stderr": "import of module 'os' not allowed",
+   "structured": {}
+  },
+  {
+   "tool": "python_sandbox",
+   "args": {
+    "code": "import math\nmath.sqrt(144)"
+   },
+   "permission": "granted",
+   "success": true,
+   "exit_code": 0,
+   "stdout": "",
+   "stderr": "",
+   "structured": {
+    "result": 12.0
+   }
+  },
+  {
+   "tool": "python_sandbox",
+   "args": {
+    "code": "open('x.txt','w')"
+   },
+   "permission": "granted",
+   "success": false,
+   "exit_code": 70,
+   "stdout": "",
+   "stderr": "NameError: name 'open' is not defined\n  at /home/user/Noesis-An-Operating-System-for-Autonomous-Intelligence/backend/noesis/tools/__init__.py:561\n  at <astra-py",
+   "structured": {}
+  },
+  {
+   "tool": "web_fetch",
+   "args": {
+    "url": "file:///c:/windows/win.ini"
+   },
+   "permission": "granted",
+   "success": false,
+   "exit_code": 1,
+   "stdout": "",
+   "stderr": "scheme 'file' not allowed",
+   "structured": {}
+  }
+ ],
+ "promotion_cascade": {
+  "trace": [
+   {
+    "stage": "pass 1 (t0)",
+    "T1": 2,
+    "T2": 2,
+    "T3": 2,
+    "T4": 4,
+    "T5": 0,
+    "T6": 0
+   },
+   {
+    "stage": "passes 2-3 (t0)",
+    "T1": 2,
+    "T2": 2,
+    "T3": 2,
+    "T4": 4,
+    "T5": 0,
+    "T6": 0
+   },
+   {
+    "stage": "after +8 days",
+    "T1": 2,
+    "T2": 2,
+    "T3": 2,
+    "T4": 0,
+    "T5": 4,
+    "T6": 0
+   },
+   {
+    "stage": "after human review of 2",
+    "T1": 2,
+    "T2": 2,
+    "T3": 2,
+    "T4": 0,
+    "T5": 2,
+    "T6": 2
+   }
+  ],
+  "events": 24,
+  "provenance_tail_sha": "fa2d51503d83cec9f767b952c3fb2a589d8da88b8610e1f9d4b9369ee99c108f",
+  "edges": {
+   "T1->T2": 8,
+   "T2->T3": 6,
+   "T3->T4": 4,
+   "T4->T5": 4,
+   "T5->T6": 2
+  }
+ },
+ "paalak_overwrite": "refused: Paalak tier refuses overwrite of ca812288-995b-4539-9b7b-49c487f1da2f",
+ "promotion_chain_repeat": 1,
+ "planner_promotion_report": {
+  "tier_counts": {
+   "T1": 5,
+   "T2": 0,
+   "T3": 0,
+   "T4": 0,
+   "T5": 0,
+   "T6": 0
+  },
+  "provenance_tail_sha": "0000000000000000000000000000000000000000000000000000000000000000",
+  "total_events": 0
+ },
+ "rag": {
+  "ingest": [
+   {
+    "file": "ARCHITECTURE.md",
+    "bytes": 8353,
+    "chunks": 14,
+    "ingest_ms": 1.131
+   },
+   {
+    "file": "README.md",
+    "bytes": 49425,
+    "chunks": 77,
+    "ingest_ms": 4.069
+   },
+   {
+    "file": "CHANGELOG.md",
+    "bytes": 4085,
+    "chunks": 7,
+    "ingest_ms": 0.376
+   }
+  ],
+  "queries": [
+   {
+    "query": "capability token HMAC",
+    "top_hits": [
+     {
+      "doc": "1. Clone & enter",
+      "frag": 62,
+      "score": 1.0,
+      "bm25_rank": 1
+     },
+     {
+      "doc": "Noesis architecture",
+      "frag": 3,
+      "score": 0.984,
+      "bm25_rank": 2
+     },
+     {
+      "doc": "1. Clone & enter",
+      "frag": 59,
+      "score": 0.968,
+      "bm25_rank": 3
+     }
+    ],
+    "n": 50,
+    "mean_ms": 0.036,
+    "p50_ms": 0.0332,
+    "p95_ms": 0.0521,
+    "max_ms": 0.0959
+   },
+   {
+    "query": "memory promotion tiers",
+    "top_hits": [
+     {
+      "doc": "1. Clone & enter",
+      "frag": 15,
+      "score": 1.0,
+      "bm25_rank": 1
+     },
+     {
+      "doc": "1. Clone & enter",
+      "frag": 14,
+      "score": 0.984,
+      "bm25_rank": 2
+     },
+     {
+      "doc": "1. Clone & enter",
+      "frag": 72,
+      "score": 0.968,
+      "bm25_rank": 3
+     }
+    ],
+    "n": 50,
+    "mean_ms": 0.0482,
+    "p50_ms": 0.0449,
+    "p95_ms": 0.0644,
+    "max_ms": 0.0921
+   },
+   {
+    "query": "docker compose deployment",
+    "top_hits": [
+     {
+      "doc": "Noesis architecture",
+      "frag": 12,
+      "score": 1.0,
+      "bm25_rank": 1
+     },
+     {
+      "doc": "Noesis architecture",
+      "frag": 11,
+      "score": 0.984,
+      "bm25_rank": 2
+     },
+     {
+      "doc": "Changelog",
+      "frag": 1,
+      "score": 0.968,
+      "bm25_rank": 3
+     }
+    ],
+    "n": 50,
+    "mean_ms": 0.0357,
+    "p50_ms": 0.0343,
+    "p95_ms": 0.0456,
+    "max_ms": 0.0567
+   },
+   {
+    "query": "scheduler deadline priority",
+    "top_hits": [
+     {
+      "doc": "Noesis architecture",
+      "frag": 4,
+      "score": 1.0,
+      "bm25_rank": 1
+     }
+    ],
+    "n": 50,
+    "mean_ms": 0.0048,
+    "p50_ms": 0.0046,
+    "p95_ms": 0.0066,
+    "max_ms": 0.0112
+   }
+  ],
+  "fragments": 98,
+  "vocab": 2079
+ },
+ "router": {
+  "cases": [
+   {
+    "constraint": "default (no constraints)",
+    "primary": "openai:gpt-4o",
+    "score": 0.9318,
+    "fallbacks": [
+     "gemini:gemini-1.5-pro",
+     "anthropic:claude-3-5-sonnet-latest"
+    ],
+    "reason": "primary=openai:gpt-4o | score=0.932 | candidates_filtered=7"
+   },
+   {
+    "constraint": "local only",
+    "primary": "ollama:llama3.1:8b",
+    "score": 0.653,
+    "fallbacks": [],
+    "reason": "primary=ollama:llama3.1:8b | score=0.653 | candidates_filtered=1"
+   },
+   {
+    "constraint": "min_quality>=0.95",
+    "primary": "openai:gpt-4o",
+    "score": 0.9318,
+    "fallbacks": [
+     "anthropic:claude-3-opus-latest"
+    ],
+    "reason": "primary=openai:gpt-4o | score=0.932 | candidates_filtered=2"
+   },
+   {
+    "constraint": "max p95 <= 2s",
+    "primary": "openai:gpt-4o-mini",
+    "score": 0.7565,
+    "fallbacks": [],
+    "reason": "primary=openai:gpt-4o-mini | score=0.757 | candidates_filtered=1"
+   },
+   {
+    "constraint": "requires vision",
+    "primary": "openai:gpt-4o",
+    "score": 0.9318,
+    "fallbacks": [
+     "gemini:gemini-1.5-pro"
+    ],
+    "reason": "primary=openai:gpt-4o | score=0.932 | candidates_filtered=2"
+   },
+   {
+    "constraint": "impossible (quality>=1.0)",
+    "primary": "openai:gpt-4o-mini",
+    "score": 0.7565,
+    "fallbacks": [],
+    "reason": "constraints.filtered_all_candidates_used_fallback"
+   }
+  ],
+  "scores": [
+   {
+    "model": "openai:gpt-4o",
+    "score": 0.9318,
+    "cost_estimate": 0.015,
+    "components": {
+     "quality": 0.95,
+     "reasoning": 0.9,
+     "tool_use": 0.95,
+     "code": 0.92,
+     "vision": 0.95,
+     "multimodal": 0.95,
+     "inverse_cost": 0.985,
+     "inverse_latency": 0.805
+    }
+   },
+   {
+    "model": "gemini:gemini-1.5-pro",
+    "score": 0.901,
+    "cost_estimate": 0.00625,
+    "components": {
+     "quality": 0.93,
+     "reasoning": 0.91,
+     "tool_use": 0.9,
+     "code": 0.9,
+     "vision": 0.96,
+     "multimodal": 0.96,
+     "inverse_cost": 0.994,
+     "inverse_latency": 0.604
+    }
+   },
+   {
+    "model": "anthropic:claude-3-5-sonnet-latest",
+    "score": 0.8292,
+    "cost_estimate": 0.021,
+    "components": {
+     "quality": 0.94,
+     "reasoning": 0.92,
+     "tool_use": 0.94,
+     "code": 0.95,
+     "vision": 0.0,
+     "multimodal": 0.0,
+     "inverse_cost": 0.979,
+     "inverse_latency": 0.738
+    }
+   },
+   {
+    "model": "anthropic:claude-3-opus-latest",
+    "score": 0.7722,
+    "cost_estimate": 0.105,
+    "components": {
+     "quality": 0.99,
+     "reasoning": 0.98,
+     "tool_use": 0.97,
+     "code": 0.97,
+     "vision": 0.0,
+     "multimodal": 0.0,
+     "inverse_cost": 0.895,
+     "inverse_latency": 0.0
+    }
+   },
+   {
+    "model": "openai:gpt-4o-mini",
+    "score": 0.7565,
+    "cost_estimate": 0.0009,
+    "components": {
+     "quality": 0.8,
+     "reasoning": 0.7,
+     "tool_use": 0.85,
+     "code": 0.75,
+     "vision": 0.0,
+     "multimodal": 0.0,
+     "inverse_cost": 0.999,
+     "inverse_latency": 0.966
+    }
+   },
+   {
+    "model": "openrouter:meta-llama/llama-3.1-405b-instruct",
+    "score": 0.7513,
+    "cost_estimate": 0.0081,
+    "components": {
+     "quality": 0.9,
+     "reasoning": 0.85,
+     "tool_use": 0.85,
+     "code": 0.88,
+     "vision": 0.0,
+     "multimodal": 0.0,
+     "inverse_cost": 0.992,
+     "inverse_latency": 0.336
+    }
+   },
+   {
+    "model": "ollama:llama3.1:8b",
+    "score": 0.653,
+    "cost_estimate": 0.0,
+    "components": {
+     "quality": 0.7,
+     "reasoning": 0.6,
+     "tool_use": 0.6,
+     "code": 0.65,
+     "vision": 0.0,
+     "multimodal": 0.0,
+     "inverse_cost": 1.0,
+     "inverse_latency": 0.805
+    }
+   }
+  ],
+  "weights": {
+   "quality": 0.3,
+   "reasoning": 0.15,
+   "tool_use": 0.15,
+   "code": 0.05,
+   "vision": 0.05,
+   "multimodal": 0.05,
+   "inverse_cost": 0.15,
+   "inverse_latency": 0.1
+  }
+ },
+ "backend_files": [
+  {
+   "file": "noesis/__init__.py",
+   "loc": 124,
+   "lines": 131,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/agents/__init__.py",
+   "loc": 79,
+   "lines": 85,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/agents/core.py",
+   "loc": 2255,
+   "lines": 2616,
+   "classes": 32,
+   "functions": 62
+  },
+  {
+   "file": "noesis/agents/llm.py",
+   "loc": 289,
+   "lines": 365,
+   "classes": 8,
+   "functions": 22
+  },
+  {
+   "file": "noesis/agents/prompts.py",
+   "loc": 66,
+   "lines": 79,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/api/__init__.py",
+   "loc": 1,
+   "lines": 2,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/api/auth.py",
+   "loc": 125,
+   "lines": 158,
+   "classes": 1,
+   "functions": 10
+  },
+  {
+   "file": "noesis/api/deps.py",
+   "loc": 39,
+   "lines": 58,
+   "classes": 0,
+   "functions": 4
+  },
+  {
+   "file": "noesis/api/main.py",
+   "loc": 335,
+   "lines": 408,
+   "classes": 0,
+   "functions": 11
+  },
+  {
+   "file": "noesis/api/middleware/__init__.py",
+   "loc": 0,
+   "lines": 1,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/api/middleware/capability_gate.py",
+   "loc": 148,
+   "lines": 195,
+   "classes": 1,
+   "functions": 8
+  },
+  {
+   "file": "noesis/api/routes/__init__.py",
+   "loc": 6,
+   "lines": 8,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/api/routes/bench_results.py",
+   "loc": 291,
+   "lines": 355,
+   "classes": 8,
+   "functions": 6
+  },
+  {
+   "file": "noesis/api/routes/health.py",
+   "loc": 108,
+   "lines": 141,
+   "classes": 1,
+   "functions": 8
+  },
+  {
+   "file": "noesis/api/routes/kernel.py",
+   "loc": 85,
+   "lines": 106,
+   "classes": 0,
+   "functions": 4
+  },
+  {
+   "file": "noesis/api/routes/llm_benchmark.py",
+   "loc": 147,
+   "lines": 172,
+   "classes": 1,
+   "functions": 4
+  },
+  {
+   "file": "noesis/api/routes/v1.py",
+   "loc": 27,
+   "lines": 40,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/api/routes/v1_m3.py",
+   "loc": 346,
+   "lines": 455,
+   "classes": 7,
+   "functions": 21
+  },
+  {
+   "file": "noesis/api/routes/v1_m5.py",
+   "loc": 668,
+   "lines": 873,
+   "classes": 15,
+   "functions": 40
+  },
+  {
+   "file": "noesis/api/routes/v1_metrics.py",
+   "loc": 32,
+   "lines": 45,
+   "classes": 0,
+   "functions": 2
+  },
+  {
+   "file": "noesis/api/routes/v1_runs.py",
+   "loc": 244,
+   "lines": 317,
+   "classes": 2,
+   "functions": 17
+  },
+  {
+   "file": "noesis/benchmarks/__init__.py",
+   "loc": 25,
+   "lines": 28,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/benchmarks/codegen.py",
+   "loc": 483,
+   "lines": 591,
+   "classes": 11,
+   "functions": 23
+  },
+  {
+   "file": "noesis/benchmarks/stats.py",
+   "loc": 1070,
+   "lines": 1307,
+   "classes": 5,
+   "functions": 21
+  },
+  {
+   "file": "noesis/cli.py",
+   "loc": 861,
+   "lines": 1044,
+   "classes": 1,
+   "functions": 27
+  },
+  {
+   "file": "noesis/config.py",
+   "loc": 161,
+   "lines": 231,
+   "classes": 5,
+   "functions": 6
+  },
+  {
+   "file": "noesis/core/__init__.py",
+   "loc": 15,
+   "lines": 19,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/core/di.py",
+   "loc": 174,
+   "lines": 254,
+   "classes": 3,
+   "functions": 24
+  },
+  {
+   "file": "noesis/core/ports.py",
+   "loc": 209,
+   "lines": 295,
+   "classes": 17,
+   "functions": 32
+  },
+  {
+   "file": "noesis/database/__init__.py",
+   "loc": 38,
+   "lines": 50,
+   "classes": 0,
+   "functions": 1
+  },
+  {
+   "file": "noesis/database/migrate.py",
+   "loc": 65,
+   "lines": 88,
+   "classes": 0,
+   "functions": 3
+  },
+  {
+   "file": "noesis/database/models.py",
+   "loc": 163,
+   "lines": 209,
+   "classes": 7,
+   "functions": 1
+  },
+  {
+   "file": "noesis/database/qdrant.py",
+   "loc": 206,
+   "lines": 261,
+   "classes": 3,
+   "functions": 12
+  },
+  {
+   "file": "noesis/database/redis.py",
+   "loc": 49,
+   "lines": 79,
+   "classes": 0,
+   "functions": 5
+  },
+  {
+   "file": "noesis/database/sql.py",
+   "loc": 118,
+   "lines": 161,
+   "classes": 1,
+   "functions": 6
+  },
+  {
+   "file": "noesis/database/sql_repos.py",
+   "loc": 719,
+   "lines": 881,
+   "classes": 8,
+   "functions": 73
+  },
+  {
+   "file": "noesis/kernel/__init__.py",
+   "loc": 109,
+   "lines": 119,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/kernel/allocators.py",
+   "loc": 209,
+   "lines": 253,
+   "classes": 5,
+   "functions": 16
+  },
+  {
+   "file": "noesis/kernel/capabilities.py",
+   "loc": 101,
+   "lines": 140,
+   "classes": 4,
+   "functions": 3
+  },
+  {
+   "file": "noesis/kernel/interrupts.py",
+   "loc": 90,
+   "lines": 126,
+   "classes": 5,
+   "functions": 1
+  },
+  {
+   "file": "noesis/kernel/kernel.py",
+   "loc": 838,
+   "lines": 988,
+   "classes": 6,
+   "functions": 45
+  },
+  {
+   "file": "noesis/kernel/model_router.py",
+   "loc": 239,
+   "lines": 293,
+   "classes": 7,
+   "functions": 7
+  },
+  {
+   "file": "noesis/kernel/scheduler.py",
+   "loc": 278,
+   "lines": 361,
+   "classes": 8,
+   "functions": 12
+  },
+  {
+   "file": "noesis/llm/__init__.py",
+   "loc": 13,
+   "lines": 17,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/llm/_retry.py",
+   "loc": 63,
+   "lines": 88,
+   "classes": 1,
+   "functions": 3
+  },
+  {
+   "file": "noesis/llm/anthropic_provider.py",
+   "loc": 175,
+   "lines": 196,
+   "classes": 1,
+   "functions": 7
+  },
+  {
+   "file": "noesis/llm/base.py",
+   "loc": 134,
+   "lines": 170,
+   "classes": 2,
+   "functions": 10
+  },
+  {
+   "file": "noesis/llm/factory.py",
+   "loc": 282,
+   "lines": 334,
+   "classes": 1,
+   "functions": 10
+  },
+  {
+   "file": "noesis/llm/gemini_provider.py",
+   "loc": 161,
+   "lines": 185,
+   "classes": 1,
+   "functions": 7
+  },
+  {
+   "file": "noesis/llm/ollama_provider.py",
+   "loc": 206,
+   "lines": 240,
+   "classes": 2,
+   "functions": 10
+  },
+  {
+   "file": "noesis/llm/openai_provider.py",
+   "loc": 192,
+   "lines": 237,
+   "classes": 2,
+   "functions": 11
+  },
+  {
+   "file": "noesis/llm/openrouter_provider.py",
+   "loc": 56,
+   "lines": 70,
+   "classes": 1,
+   "functions": 3
+  },
+  {
+   "file": "noesis/llm/parse.py",
+   "loc": 220,
+   "lines": 317,
+   "classes": 1,
+   "functions": 6
+  },
+  {
+   "file": "noesis/llm/prompts.py",
+   "loc": 189,
+   "lines": 245,
+   "classes": 3,
+   "functions": 8
+  },
+  {
+   "file": "noesis/logging.py",
+   "loc": 133,
+   "lines": 171,
+   "classes": 0,
+   "functions": 8
+  },
+  {
+   "file": "noesis/memory/__init__.py",
+   "loc": 79,
+   "lines": 83,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/memory/bus.py",
+   "loc": 191,
+   "lines": 245,
+   "classes": 2,
+   "functions": 9
+  },
+  {
+   "file": "noesis/memory/promotion.py",
+   "loc": 353,
+   "lines": 427,
+   "classes": 7,
+   "functions": 26
+  },
+  {
+   "file": "noesis/memory/tiers.py",
+   "loc": 324,
+   "lines": 427,
+   "classes": 10,
+   "functions": 29
+  },
+  {
+   "file": "noesis/observability/__init__.py",
+   "loc": 21,
+   "lines": 24,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/observability/metrics.py",
+   "loc": 179,
+   "lines": 237,
+   "classes": 1,
+   "functions": 9
+  },
+  {
+   "file": "noesis/plugins/__init__.py",
+   "loc": 47,
+   "lines": 54,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/plugins/capability.py",
+   "loc": 54,
+   "lines": 81,
+   "classes": 1,
+   "functions": 7
+  },
+  {
+   "file": "noesis/plugins/hookspec.py",
+   "loc": 115,
+   "lines": 158,
+   "classes": 2,
+   "functions": 25
+  },
+  {
+   "file": "noesis/plugins/manager.py",
+   "loc": 298,
+   "lines": 358,
+   "classes": 4,
+   "functions": 18
+  },
+  {
+   "file": "noesis/plugins/manifest.py",
+   "loc": 71,
+   "lines": 117,
+   "classes": 1,
+   "functions": 5
+  },
+  {
+   "file": "noesis/rag/__init__.py",
+   "loc": 0,
+   "lines": 1,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/rag/pipeline.py",
+   "loc": 406,
+   "lines": 537,
+   "classes": 16,
+   "functions": 23
+  },
+  {
+   "file": "noesis/security/__init__.py",
+   "loc": 412,
+   "lines": 522,
+   "classes": 10,
+   "functions": 24
+  },
+  {
+   "file": "noesis/services/__init__.py",
+   "loc": 23,
+   "lines": 29,
+   "classes": 0,
+   "functions": 0
+  },
+  {
+   "file": "noesis/services/kernel_services.py",
+   "loc": 789,
+   "lines": 896,
+   "classes": 4,
+   "functions": 34
+  },
+  {
+   "file": "noesis/services/knowledge.py",
+   "loc": 376,
+   "lines": 425,
+   "classes": 1,
+   "functions": 21
+  },
+  {
+   "file": "noesis/services/llm_setup.py",
+   "loc": 130,
+   "lines": 155,
+   "classes": 0,
+   "functions": 5
+  },
+  {
+   "file": "noesis/services/runs.py",
+   "loc": 276,
+   "lines": 321,
+   "classes": 2,
+   "functions": 19
+  },
+  {
+   "file": "noesis/tools/__init__.py",
+   "loc": 1183,
+   "lines": 1412,
+   "classes": 14,
+   "functions": 71
+  },
+  {
+   "file": "noesis/types.py",
+   "loc": 495,
+   "lines": 693,
+   "classes": 37,
+   "functions": 6
+  },
+  {
+   "file": "noesis/uap/__init__.py",
+   "loc": 294,
+   "lines": 428,
+   "classes": 13,
+   "functions": 7
+  },
+  {
+   "file": "noesis/uap/wire.py",
+   "loc": 511,
+   "lines": 671,
+   "classes": 0,
+   "functions": 52
+  }
+ ],
+ "backend_packages": {
+  "agents": {
+   "files": 4,
+   "loc": 2689,
+   "classes": 40,
+   "functions": 84
+  },
+  "api": {
+   "files": 16,
+   "loc": 2602,
+   "classes": 36,
+   "functions": 135
+  },
+  "kernel": {
+   "files": 7,
+   "loc": 1864,
+   "classes": 35,
+   "functions": 84
+  },
+  "(root)": {
+   "files": 5,
+   "loc": 1774,
+   "classes": 43,
+   "functions": 47
+  },
+  "llm": {
+   "files": 11,
+   "loc": 1691,
+   "classes": 15,
+   "functions": 75
+  },
+  "services": {
+   "files": 5,
+   "loc": 1594,
+   "classes": 7,
+   "functions": 79
+  },
+  "benchmarks": {
+   "files": 3,
+   "loc": 1578,
+   "classes": 16,
+   "functions": 44
+  },
+  "database": {
+   "files": 7,
+   "loc": 1358,
+   "classes": 19,
+   "functions": 101
+  },
+  "tools": {
+   "files": 1,
+   "loc": 1183,
+   "classes": 14,
+   "functions": 71
+  },
+  "memory": {
+   "files": 4,
+   "loc": 947,
+   "classes": 19,
+   "functions": 64
+  },
+  "uap": {
+   "files": 2,
+   "loc": 805,
+   "classes": 13,
+   "functions": 59
+  },
+  "plugins": {
+   "files": 5,
+   "loc": 585,
+   "classes": 8,
+   "functions": 55
+  },
+  "security": {
+   "files": 1,
+   "loc": 412,
+   "classes": 10,
+   "functions": 24
+  },
+  "rag": {
+   "files": 2,
+   "loc": 406,
+   "classes": 16,
+   "functions": 23
+  },
+  "core": {
+   "files": 3,
+   "loc": 398,
+   "classes": 20,
+   "functions": 56
+  },
+  "observability": {
+   "files": 2,
+   "loc": 200,
+   "classes": 1,
+   "functions": 9
+  }
+ },
+ "scripts_loc": 5031,
+ "tests_loc": 5832,
+ "frontend_files": [
+  {
+   "file": "app/agents/benchmark/page.tsx",
+   "loc": 336
+  },
+  {
+   "file": "app/agents/page.tsx",
+   "loc": 125
+  },
+  {
+   "file": "app/api/backend/[...path]/route.ts",
+   "loc": 58
+  },
+  {
+   "file": "app/benchmarks/page.tsx",
+   "loc": 860
+  },
+  {
+   "file": "app/conversations/[id]/page.tsx",
+   "loc": 283
+  },
+  {
+   "file": "app/conversations/page.tsx",
+   "loc": 151
+  },
+  {
+   "file": "app/documents/page.tsx",
+   "loc": 222
+  },
+  {
+   "file": "app/layout.tsx",
+   "loc": 36
+  },
+  {
+   "file": "app/login/page.tsx",
+   "loc": 119
+  },
+  {
+   "file": "app/memory/explorer/page.tsx",
+   "loc": 5
+  },
+  {
+   "file": "app/memory/page.tsx",
+   "loc": 162
+  },
+  {
+   "file": "app/metrics/page.tsx",
+   "loc": 176
+  },
+  {
+   "file": "app/page.tsx",
+   "loc": 156
+  },
+  {
+   "file": "app/providers.tsx",
+   "loc": 59
+  },
+  {
+   "file": "app/runs/[id]/page.tsx",
+   "loc": 145
+  },
+  {
+   "file": "app/runs/page.tsx",
+   "loc": 84
+  },
+  {
+   "file": "app/settings/page.tsx",
+   "loc": 106
+  },
+  {
+   "file": "app/timeline/page.tsx",
+   "loc": 5
+  },
+  {
+   "file": "scripts/generate-api-types.ts",
+   "loc": 69
+  },
+  {
+   "file": "src/__tests__/bench_api_bridge.test.ts",
+   "loc": 163
+  },
+  {
+   "file": "src/__tests__/bench_runner_page.test.tsx",
+   "loc": 100
+  },
+  {
+   "file": "src/__tests__/bench_sankey_palette.test.tsx",
+   "loc": 242
+  },
+  {
+   "file": "src/__tests__/bench_tabs_rotate.test.tsx",
+   "loc": 83
+  },
+  {
+   "file": "src/__tests__/run_stream.test.ts",
+   "loc": 86
+  },
+  {
+   "file": "src/components/common/Markdown.tsx",
+   "loc": 38
+  },
+  {
+   "file": "src/components/common/index.tsx",
+   "loc": 155
+  },
+  {
+   "file": "src/components/layout/DashboardShell.tsx",
+   "loc": 43
+  },
+  {
+   "file": "src/components/layout/Sidebar.test.tsx",
+   "loc": 32
+  },
+  {
+   "file": "src/components/layout/Sidebar.tsx",
+   "loc": 97
+  },
+  {
+   "file": "src/components/layout/Topbar.tsx",
+   "loc": 130
+  },
+  {
+   "file": "src/components/runs/FileViewer.tsx",
+   "loc": 43
+  },
+  {
+   "file": "src/components/runs/RunProgress.tsx",
+   "loc": 57
+  },
+  {
+   "file": "src/components/runs/StepDetail.tsx",
+   "loc": 83
+  },
+  {
+   "file": "src/components/runs/VerdictCard.tsx",
+   "loc": 71
+  },
+  {
+   "file": "src/components/ui/Badge.tsx",
+   "loc": 33
+  },
+  {
+   "file": "src/components/ui/Button.tsx",
+   "loc": 47
+  },
+  {
+   "file": "src/components/ui/CodeBlock.tsx",
+   "loc": 71
+  },
+  {
+   "file": "src/components/ui/Tooltip.tsx",
+   "loc": 69
+  },
+  {
+   "file": "src/lib/agents_codenames.ts",
+   "loc": 170
+  },
+  {
+   "file": "src/lib/api/bench.ts",
+   "loc": 247
+  },
+  {
+   "file": "src/lib/api/client.ts",
+   "loc": 78
+  },
+  {
+   "file": "src/lib/api/http.test.ts",
+   "loc": 161
+  },
+  {
+   "file": "src/lib/api/http.ts",
+   "loc": 191
+  },
+  {
+   "file": "src/lib/api/openapi.spec.d.ts",
+   "loc": 24
+  },
+  {
+   "file": "src/lib/api/types.ts",
+   "loc": 244
+  },
+  {
+   "file": "src/lib/auth.tsx",
+   "loc": 100
+  },
+  {
+   "file": "src/lib/brand.ts",
+   "loc": 37
+  },
+  {
+   "file": "src/lib/chat.ts",
+   "loc": 28
+  },
+  {
+   "file": "src/lib/demo.tsx",
+   "loc": 190
+  },
+  {
+   "file": "src/lib/format.ts",
+   "loc": 53
+  },
+  {
+   "file": "src/lib/hooks/useRunStream.ts",
+   "loc": 178
+  },
+  {
+   "file": "src/lib/mock/bench_results_demo.ts",
+   "loc": 29
+  },
+  {
+   "file": "src/lib/schemas.ts",
+   "loc": 194
+  },
+  {
+   "file": "src/testing/mocks.test.ts",
+   "loc": 92
+  },
+  {
+   "file": "src/testing/mocks.ts",
+   "loc": 529
+  },
+  {
+   "file": "src/testing/schemas.test.ts",
+   "loc": 112
+  },
+  {
+   "file": "src/testing/setup.ts",
+   "loc": 34
+  },
+  {
+   "file": "tailwind.config.ts",
+   "loc": 65
+  },
+  {
+   "file": "vitest.config.ts",
+   "loc": 37
+  }
+ ],
+ "db_schema": [
+  {
+   "table": "documents",
+   "columns": [
+    {
+     "name": "id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": true,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "callable"
+    },
+    {
+     "name": "user_id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": true,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "title",
+     "type": "VARCHAR(1024)",
+     "pg_type": "VARCHAR(1024)",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "source_uri",
+     "type": "VARCHAR(2048)",
+     "pg_type": "VARCHAR(2048)",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "mime_type",
+     "type": "VARCHAR(128)",
+     "pg_type": "VARCHAR(128)",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "'application/octet-stream'"
+    },
+    {
+     "name": "byte_size",
+     "type": "INTEGER",
+     "pg_type": "INTEGER",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "0"
+    },
+    {
+     "name": "chunk_count",
+     "type": "INTEGER",
+     "pg_type": "INTEGER",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "0"
+    },
+    {
+     "name": "ingestion_status",
+     "type": "VARCHAR(32)",
+     "pg_type": "VARCHAR(32)",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "'pending'"
+    },
+    {
+     "name": "metadata_json",
+     "type": "VARCHAR",
+     "pg_type": "JSONB",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "created_at",
+     "type": "DATETIME",
+     "pg_type": "DATETIME",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": true,
+     "fk": [],
+     "default": "callable"
+    }
+   ],
+   "indexes": [
+    {
+     "name": "ix_documents_created_at",
+     "columns": [
+      "created_at"
+     ],
+     "unique": false
+    },
+    {
+     "name": "ix_documents_user_id",
+     "columns": [
+      "user_id"
+     ],
+     "unique": false
+    }
+   ],
+   "unique_constraints": []
+  },
+  {
+   "table": "users",
+   "columns": [
+    {
+     "name": "id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": true,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "callable"
+    },
+    {
+     "name": "email",
+     "type": "VARCHAR(255)",
+     "pg_type": "VARCHAR(255)",
+     "pk": false,
+     "nullable": false,
+     "unique": true,
+     "index": true,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "full_name",
+     "type": "VARCHAR(255)",
+     "pg_type": "VARCHAR(255)",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "is_active",
+     "type": "BOOLEAN",
+     "pg_type": "BOOLEAN",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "True"
+    },
+    {
+     "name": "is_admin",
+     "type": "BOOLEAN",
+     "pg_type": "BOOLEAN",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "False"
+    },
+    {
+     "name": "hashed_password",
+     "type": "VARCHAR(255)",
+     "pg_type": "VARCHAR(255)",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "external_id",
+     "type": "VARCHAR(255)",
+     "pg_type": "VARCHAR(255)",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": true,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "created_at",
+     "type": "DATETIME",
+     "pg_type": "DATETIME",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "callable"
+    },
+    {
+     "name": "updated_at",
+     "type": "DATETIME",
+     "pg_type": "DATETIME",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "callable"
+    }
+   ],
+   "indexes": [
+    {
+     "name": "ix_users_external_id",
+     "columns": [
+      "external_id"
+     ],
+     "unique": false
+    },
+    {
+     "name": "ix_users_email",
+     "columns": [
+      "email"
+     ],
+     "unique": true
+    }
+   ],
+   "unique_constraints": []
+  },
+  {
+   "table": "conversations",
+   "columns": [
+    {
+     "name": "id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": true,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "callable"
+    },
+    {
+     "name": "user_id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": true,
+     "fk": [
+      "users.id ON DELETE SET NULL"
+     ],
+     "default": null
+    },
+    {
+     "name": "title",
+     "type": "VARCHAR(512)",
+     "pg_type": "VARCHAR(512)",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "'Untitled conversation'"
+    },
+    {
+     "name": "metadata_json",
+     "type": "TEXT",
+     "pg_type": "JSONB",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "created_at",
+     "type": "DATETIME",
+     "pg_type": "DATETIME",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "callable"
+    },
+    {
+     "name": "updated_at",
+     "type": "DATETIME",
+     "pg_type": "DATETIME",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "callable"
+    }
+   ],
+   "indexes": [
+    {
+     "name": "ix_conversations_user_id",
+     "columns": [
+      "user_id"
+     ],
+     "unique": false
+    }
+   ],
+   "unique_constraints": []
+  },
+  {
+   "table": "document_chunks",
+   "columns": [
+    {
+     "name": "id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": true,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "callable"
+    },
+    {
+     "name": "document_id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": true,
+     "fk": [
+      "documents.id ON DELETE CASCADE"
+     ],
+     "default": null
+    },
+    {
+     "name": "user_id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": true,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "chunk_index",
+     "type": "INTEGER",
+     "pg_type": "INTEGER",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "0"
+    },
+    {
+     "name": "text",
+     "type": "TEXT",
+     "pg_type": "TEXT",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "start_char",
+     "type": "INTEGER",
+     "pg_type": "INTEGER",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "0"
+    },
+    {
+     "name": "end_char",
+     "type": "INTEGER",
+     "pg_type": "INTEGER",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "0"
+    },
+    {
+     "name": "embedding_json",
+     "type": "TEXT",
+     "pg_type": "TEXT",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "embedding_model",
+     "type": "VARCHAR(128)",
+     "pg_type": "VARCHAR(128)",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "created_at",
+     "type": "DATETIME",
+     "pg_type": "DATETIME",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "callable"
+    }
+   ],
+   "indexes": [
+    {
+     "name": "ix_document_chunks_document_id",
+     "columns": [
+      "document_id"
+     ],
+     "unique": false
+    },
+    {
+     "name": "ix_chunks_user_doc",
+     "columns": [
+      "user_id",
+      "document_id"
+     ],
+     "unique": false
+    },
+    {
+     "name": "ix_document_chunks_user_id",
+     "columns": [
+      "user_id"
+     ],
+     "unique": false
+    }
+   ],
+   "unique_constraints": []
+  },
+  {
+   "table": "memories",
+   "columns": [
+    {
+     "name": "id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": true,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "callable"
+    },
+    {
+     "name": "user_id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": true,
+     "fk": [
+      "users.id ON DELETE CASCADE"
+     ],
+     "default": null
+    },
+    {
+     "name": "memory_type",
+     "type": "VARCHAR(32)",
+     "pg_type": "VARCHAR(32)",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "content",
+     "type": "TEXT",
+     "pg_type": "TEXT",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "summary",
+     "type": "TEXT",
+     "pg_type": "TEXT",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "importance",
+     "type": "FLOAT",
+     "pg_type": "FLOAT",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "0.5"
+    },
+    {
+     "name": "access_count",
+     "type": "INTEGER",
+     "pg_type": "INTEGER",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "0"
+    },
+    {
+     "name": "is_compressed",
+     "type": "BOOLEAN",
+     "pg_type": "BOOLEAN",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "False"
+    },
+    {
+     "name": "vector_id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": true,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "metadata_json",
+     "type": "VARCHAR",
+     "pg_type": "JSONB",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "created_at",
+     "type": "DATETIME",
+     "pg_type": "DATETIME",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": true,
+     "fk": [],
+     "default": "callable"
+    },
+    {
+     "name": "last_accessed_at",
+     "type": "DATETIME",
+     "pg_type": "DATETIME",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "callable"
+    }
+   ],
+   "indexes": [
+    {
+     "name": "ix_memories_created_at",
+     "columns": [
+      "created_at"
+     ],
+     "unique": false
+    },
+    {
+     "name": "ix_memories_user_type",
+     "columns": [
+      "user_id",
+      "memory_type"
+     ],
+     "unique": false
+    },
+    {
+     "name": "ix_memories_vector_id",
+     "columns": [
+      "vector_id"
+     ],
+     "unique": false
+    },
+    {
+     "name": "ix_memories_user_id",
+     "columns": [
+      "user_id"
+     ],
+     "unique": false
+    }
+   ],
+   "unique_constraints": [
+    {
+     "name": "uq_memories_vector_id",
+     "columns": [
+      "vector_id"
+     ]
+    }
+   ]
+  },
+  {
+   "table": "messages",
+   "columns": [
+    {
+     "name": "id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": true,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "callable"
+    },
+    {
+     "name": "conversation_id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": true,
+     "fk": [
+      "conversations.id ON DELETE CASCADE"
+     ],
+     "default": null
+    },
+    {
+     "name": "role",
+     "type": "VARCHAR(32)",
+     "pg_type": "VARCHAR(32)",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "content",
+     "type": "TEXT",
+     "pg_type": "TEXT",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "name",
+     "type": "VARCHAR(128)",
+     "pg_type": "VARCHAR(128)",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "tool_call_id",
+     "type": "VARCHAR(128)",
+     "pg_type": "VARCHAR(128)",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "tool_calls_json",
+     "type": "VARCHAR",
+     "pg_type": "JSONB",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "prompt_tokens",
+     "type": "INTEGER",
+     "pg_type": "INTEGER",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "0"
+    },
+    {
+     "name": "completion_tokens",
+     "type": "INTEGER",
+     "pg_type": "INTEGER",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "0"
+    },
+    {
+     "name": "latency_ms",
+     "type": "FLOAT",
+     "pg_type": "FLOAT",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "created_at",
+     "type": "DATETIME",
+     "pg_type": "DATETIME",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": true,
+     "fk": [],
+     "default": "callable"
+    }
+   ],
+   "indexes": [
+    {
+     "name": "ix_messages_conversation_id",
+     "columns": [
+      "conversation_id"
+     ],
+     "unique": false
+    },
+    {
+     "name": "ix_messages_created_at",
+     "columns": [
+      "created_at"
+     ],
+     "unique": false
+    },
+    {
+     "name": "ix_messages_convo_created",
+     "columns": [
+      "conversation_id",
+      "created_at"
+     ],
+     "unique": false
+    }
+   ],
+   "unique_constraints": []
+  },
+  {
+   "table": "task_executions",
+   "columns": [
+    {
+     "name": "id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": true,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "callable"
+    },
+    {
+     "name": "conversation_id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": true,
+     "fk": [
+      "conversations.id ON DELETE SET NULL"
+     ],
+     "default": null
+    },
+    {
+     "name": "plan_step_id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": true,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "run_id",
+     "type": "UUID",
+     "pg_type": "UUID",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": true,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "agent_type",
+     "type": "VARCHAR(32)",
+     "pg_type": "VARCHAR(32)",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "description",
+     "type": "TEXT",
+     "pg_type": "TEXT",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "status",
+     "type": "INTEGER",
+     "pg_type": "INTEGER",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "0"
+    },
+    {
+     "name": "input_tokens",
+     "type": "INTEGER",
+     "pg_type": "INTEGER",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "0"
+    },
+    {
+     "name": "output_tokens",
+     "type": "INTEGER",
+     "pg_type": "INTEGER",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "0"
+    },
+    {
+     "name": "cost_usd",
+     "type": "FLOAT",
+     "pg_type": "FLOAT",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "0.0"
+    },
+    {
+     "name": "duration_ms",
+     "type": "FLOAT",
+     "pg_type": "FLOAT",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": "0.0"
+    },
+    {
+     "name": "error",
+     "type": "TEXT",
+     "pg_type": "TEXT",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "result_preview",
+     "type": "TEXT",
+     "pg_type": "TEXT",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "metadata_json",
+     "type": "TEXT",
+     "pg_type": "JSONB",
+     "pk": false,
+     "nullable": true,
+     "unique": false,
+     "index": false,
+     "fk": [],
+     "default": null
+    },
+    {
+     "name": "created_at",
+     "type": "DATETIME",
+     "pg_type": "DATETIME",
+     "pk": false,
+     "nullable": false,
+     "unique": false,
+     "index": true,
+     "fk": [],
+     "default": "callable"
+    }
+   ],
+   "indexes": [
+    {
+     "name": "ix_task_executions_created_at",
+     "columns": [
+      "created_at"
+     ],
+     "unique": false
+    },
+    {
+     "name": "ix_tasks_status",
+     "columns": [
+      "status"
+     ],
+     "unique": false
+    },
+    {
+     "name": "ix_task_executions_plan_step_id",
+     "columns": [
+      "plan_step_id"
+     ],
+     "unique": false
+    },
+    {
+     "name": "ix_task_executions_conversation_id",
+     "columns": [
+      "conversation_id"
+     ],
+     "unique": false
+    },
+    {
+     "name": "ix_tasks_agent",
+     "columns": [
+      "agent_type"
+     ],
+     "unique": false
+    },
+    {
+     "name": "ix_task_executions_run_id",
+     "columns": [
+      "run_id"
+     ],
+     "unique": false
+    }
+   ],
+   "unique_constraints": []
+  }
+ ],
+ "junit_per_file": {
+  "tests/api/test_routes_bench_results": {
+   "passed": 5,
+   "time": 3.547
+  },
+  "tests/claim_suites/test_claim_C1_MAC_bench_results/TestClaimC1MACBenchResults": {
+   "passed": 4,
+   "time": 2.806
+  },
+  "tests/claim_suites/test_claim_C1_MAC_llm_benchmark/TestClaimC1MACLLMBenchmark": {
+   "passed": 4,
+   "time": 2.5690000000000004
+  },
+  "tests/integration/test_kernel_e2e": {
+   "passed": 3,
+   "time": 1.806
+  },
+  "tests/unit/test_api_smoke": {
+   "passed": 4,
+   "time": 2.71
+  },
+  "tests/unit/test_bench_stats": {
+   "passed": 8,
+   "time": 0.655
+  },
+  "tests/unit/test_codegen_eval": {
+   "passed": 10,
+   "time": 2.266
+  },
+  "tests/unit/test_config": {
+   "passed": 5,
+   "time": 0.033
+  },
+  "tests/unit/test_config_edges": {
+   "passed": 5,
+   "time": 0.012
+  },
+  "tests/unit/test_determinism_manifest": {
+   "passed": 1,
+   "time": 0.025
+  },
+  "tests/unit/test_dtos": {
+   "passed": 14,
+   "time": 0.001
+  },
+  "tests/unit/test_executor_tristate": {
+   "passed": 4,
+   "time": 0.005
+  },
+  "tests/unit/test_health_optional_services": {
+   "passed": 3,
+   "time": 0.028999999999999998
+  },
+  "tests/unit/test_kernel_api": {
+   "passed": 10,
+   "time": 0.10099999999999999
+  },
+  "tests/unit/test_kernel_scheduler_allocator": {
+   "passed": 5,
+   "time": 0.132
+  },
+  "tests/unit/test_knowledge_api": {
+   "passed": 7,
+   "time": 5.421
+  },
+  "tests/unit/test_llm_factory_audit": {
+   "passed": 2,
+   "time": 0.01
+  },
+  "tests/unit/test_llm_provider": {
+   "passed": 7,
+   "time": 0.016
+  },
+  "tests/unit/test_llm_provider_clients": {
+   "passed": 6,
+   "time": 0.06499999999999999
+  },
+  "tests/unit/test_llm_runtime": {
+   "passed": 9,
+   "time": 2.7739999999999996
+  },
+  "tests/unit/test_m3": {
+   "passed": 77,
+   "time": 12.386999999999986
+  },
+  "tests/unit/test_m5": {
+   "passed": 51,
+   "time": 11.021
+  },
+  "tests/unit/test_memory_promotion": {
+   "passed": 4,
+   "time": 0.042
+  },
+  "tests/unit/test_memory_promotion_wiring": {
+   "passed": 2,
+   "time": 0.003
+  },
+  "tests/unit/test_memory_rag": {
+   "passed": 39,
+   "time": 0.03500000000000002
+  },
+  "tests/unit/test_plugins_cli": {
+   "passed": 13,
+   "time": 0.341
+  },
+  "tests/unit/test_ports": {
+   "passed": 18,
+   "time": 0.016000000000000007
+  },
+  "tests/unit/test_qdrant_store": {
+   "passed": 1,
+   "time": 0.018
+  },
+  "tests/unit/test_repositories": {
+   "passed": 10,
+   "time": 0.012000000000000004
+  },
+  "tests/unit/test_runs_api": {
+   "passed": 9,
+   "time": 7.418
+  },
+  "tests/unit/test_stats_fallbacks": {
+   "passed": 3,
+   "time": 0.005
+  },
+  "tests/unit/test_typecheck_regressions": {
+   "passed": 7,
+   "time": 0.025
+  },
+  "tests/unit/test_types": {
+   "passed": 15,
+   "time": 0.007
+  },
+  "tests/unit/test_uap_idl": {
+   "passed": 13,
+   "time": 0.027000000000000007
+  }
+ },
+ "junit_totals": {
+  "tests": "378",
+  "failures": "0",
+  "errors": "0",
+  "skipped": "0",
+  "time": "61.514"
+ }
+}

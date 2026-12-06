@@ -1,0 +1,240 @@
+{
+ "tests.api.test_routes_bench_results": [
+  5,
+  0,
+  0,
+  0,
+  3.547
+ ],
+ "tests.claim_suites.test_claim_C1_MAC_bench_results": [
+  4,
+  0,
+  0,
+  0,
+  2.806
+ ],
+ "tests.claim_suites.test_claim_C1_MAC_llm_benchmark": [
+  4,
+  0,
+  0,
+  0,
+  2.5690000000000004
+ ],
+ "tests.integration.test_kernel_e2e": [
+  3,
+  0,
+  0,
+  0,
+  1.806
+ ],
+ "tests.unit.test_api_smoke": [
+  4,
+  0,
+  0,
+  0,
+  2.71
+ ],
+ "tests.unit.test_bench_stats": [
+  8,
+  0,
+  0,
+  0,
+  0.655
+ ],
+ "tests.unit.test_codegen_eval": [
+  10,
+  0,
+  0,
+  0,
+  2.266
+ ],
+ "tests.unit.test_config": [
+  5,
+  0,
+  0,
+  0,
+  0.033
+ ],
+ "tests.unit.test_config_edges": [
+  5,
+  0,
+  0,
+  0,
+  0.012
+ ],
+ "tests.unit.test_determinism_manifest": [
+  1,
+  0,
+  0,
+  0,
+  0.025
+ ],
+ "tests.unit.test_dtos": [
+  14,
+  0,
+  0,
+  0,
+  0.001
+ ],
+ "tests.unit.test_executor_tristate": [
+  4,
+  0,
+  0,
+  0,
+  0.005
+ ],
+ "tests.unit.test_health_optional_services": [
+  3,
+  0,
+  0,
+  0,
+  0.028999999999999998
+ ],
+ "tests.unit.test_kernel_api": [
+  10,
+  0,
+  0,
+  0,
+  0.10099999999999999
+ ],
+ "tests.unit.test_kernel_scheduler_allocator": [
+  5,
+  0,
+  0,
+  0,
+  0.132
+ ],
+ "tests.unit.test_knowledge_api": [
+  7,
+  0,
+  0,
+  0,
+  5.421
+ ],
+ "tests.unit.test_llm_factory_audit": [
+  2,
+  0,
+  0,
+  0,
+  0.01
+ ],
+ "tests.unit.test_llm_provider": [
+  7,
+  0,
+  0,
+  0,
+  0.016
+ ],
+ "tests.unit.test_llm_provider_clients": [
+  6,
+  0,
+  0,
+  0,
+  0.06499999999999999
+ ],
+ "tests.unit.test_llm_runtime": [
+  9,
+  0,
+  0,
+  0,
+  2.7739999999999996
+ ],
+ "tests.unit.test_m3": [
+  77,
+  0,
+  0,
+  0,
+  12.386999999999986
+ ],
+ "tests.unit.test_m5": [
+  51,
+  0,
+  0,
+  0,
+  11.021
+ ],
+ "tests.unit.test_memory_promotion": [
+  4,
+  0,
+  0,
+  0,
+  0.042
+ ],
+ "tests.unit.test_memory_promotion_wiring": [
+  2,
+  0,
+  0,
+  0,
+  0.003
+ ],
+ "tests.unit.test_memory_rag": [
+  39,
+  0,
+  0,
+  0,
+  0.03500000000000002
+ ],
+ "tests.unit.test_plugins_cli": [
+  13,
+  0,
+  0,
+  0,
+  0.341
+ ],
+ "tests.unit.test_ports": [
+  18,
+  0,
+  0,
+  0,
+  0.016000000000000007
+ ],
+ "tests.unit.test_qdrant_store": [
+  1,
+  0,
+  0,
+  0,
+  0.018
+ ],
+ "tests.unit.test_repositories": [
+  10,
+  0,
+  0,
+  0,
+  0.012000000000000004
+ ],
+ "tests.unit.test_runs_api": [
+  9,
+  0,
+  0,
+  0,
+  7.418
+ ],
+ "tests.unit.test_stats_fallbacks": [
+  3,
+  0,
+  0,
+  0,
+  0.005
+ ],
+ "tests.unit.test_typecheck_regressions": [
+  7,
+  0,
+  0,
+  0,
+  0.025
+ ],
+ "tests.unit.test_types": [
+  15,
+  0,
+  0,
+  0,
+  0.007
+ ],
+ "tests.unit.test_uap_idl": [
+  13,
+  0,
+  0,
+  0,
+  0.027000000000000007
+ ]
+}
