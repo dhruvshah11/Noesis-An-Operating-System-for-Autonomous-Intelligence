@@ -32,6 +32,8 @@ The script:
 4. Installs Ollama with the official installer (it supports JetPack 5 and 6), starts it, and pulls the chat model and `nomic-embed-text`.
 5. Builds and starts the API (port 8000) and dashboard (port 3000), then prints the URL.
 
+Before downloading anything it checks that your user can run Docker and that ports 8000 and 3000 are free. If your user is not in the `docker` group yet, it tells you to run `sudo usermod -aG docker $USER && newgrp docker`. If another service on the board already uses one of the ports, set `API_PORT` / `WEB_PORT` in `.env` to free ports and run `./setup.sh` again.
+
 Options:
 
 - `--container-ollama`: run Ollama from a [jetson-containers](https://github.com/dusty-nv/jetson-containers) image (`dustynv/ollama:r36.4.0` on R36, `r35.4.1` on R35; set `OLLAMA_IMAGE` to choose another tag) instead of a native install.
@@ -39,7 +41,7 @@ Options:
 
 ## Networking
 
-All services use host networking. Ollama stays on `127.0.0.1:11434`; only the dashboard (3000) and API (8000) are reachable from the LAN. If the board is on an untrusted network, put it behind a firewall or a reverse proxy with TLS. The dashboard proxies API calls itself, so exposing only port 3000 is enough.
+All services use host networking. Ollama stays on `127.0.0.1:11434`; only the dashboard (`WEB_PORT`, default 3000) and API (`API_PORT`, default 8000) are reachable from the LAN. If the board is on an untrusted network, put it behind a firewall or a reverse proxy with TLS. The dashboard proxies API calls itself, so exposing only the dashboard port is enough.
 
 ## Operating it
 
@@ -74,3 +76,35 @@ Generation speed depends on the board, power mode and model size; measure your s
 - One run at a time (`MAX_CONCURRENT_RUNS=1`): a second concurrent generation only slows both down.
 - Models stay loaded for 24 h (`OLLAMA_KEEP_ALIVE`; set by the compose file for containerised Ollama and by a systemd override that `setup.sh` writes for native Ollama), so they are not reloaded for every request.
 - If runs time out on the Orin Nano, use a smaller model (`qwen2.5-coder:1.5b`) or raise `LLM_TIMEOUT` in `.env`.
+
+## Troubleshooting
+
+Problems seen on a real Orin (JetPack 6, L4T R36.4.7) and their fixes:
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `permission denied while trying to connect to the docker API` | Your user is not in the `docker` group yet. | `sudo usermod -aG docker $USER`, then log out and back in (or run `newgrp docker` in each open terminal). Until then, `sudo docker compose ...` works. |
+| `setup.sh` says a port is already in use | Another service on the board listens on 8000 or 3000 (host networking shares the board's ports). | Set `API_PORT` / `WEB_PORT` in `.env` to free ports and run `./setup.sh` again. `sudo ss -ltnp 'sport = :8000'` shows what holds a port. |
+| Building the images runs out of memory | 8 GB boards have little swap by default. | `sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile` |
+| Chromium or Firefox does not open on the board | The snap packages of both browsers fail on JetPack 6 with recent `snapd` versions. | Open the dashboard from a phone or laptop on the same network (`http://<board-ip>:3000`), or install a browser that is not a snap: `sudo apt install -y epiphany-browser`. |
+| Clicking the URL in the terminal opens the page source in a text editor | No default web browser is set. | Open the URL in a browser instead. |
+| The dashboard address stops working after a reboot | The board got a new IP address from the router. | `hostname -I` shows the current one. |
+
+To restart the stack later (data, accounts and documents are kept in Docker volumes):
+
+```bash
+cd ~/noesis/deploy/jetson && docker compose --env-file .env up -d
+```
+
+## Checking the install and running the evaluation
+
+`test.sh` does both with one command each (it uses `sudo docker` by itself if your user cannot use Docker yet):
+
+```bash
+./test.sh check        # containers, database, model, dashboard, and the model's speed in tokens/s
+./test.sh quick-eval   # 5 HumanEval tasks through Noesis (~5-10 min): a smoke test
+./test.sh eval         # full HumanEval: baseline, then Noesis, then the statistical comparison
+./test.sh eval mbpp    # the same for MBPP
+```
+
+`eval` takes hours on an Orin Nano. To keep it running after the terminal closes, start it as `nohup ./test.sh eval > eval.log 2>&1 &` and follow it with `tail -f eval.log`. Results are copied to `deploy/jetson/eval-results/` (ignored by git) and the end of the run prints pass@1 for both systems. See [`docs/eval/README.md`](../../docs/eval/README.md) for what the numbers mean.

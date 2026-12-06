@@ -70,3 +70,6 @@ dist/
 
 # ---- Microsoft Word runtime temp lock files (7-byte ~$ created on open) ----
 ~$*.docx
+
+# Jetson evaluation output (send the summaries, do not commit raw runs)
+deploy/jetson/eval-results/
