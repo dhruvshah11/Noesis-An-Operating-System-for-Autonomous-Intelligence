@@ -2,7 +2,7 @@
 
 | Deliverable | Files | Version |
 |---|---|---|
-| Major Project Report (thesis) | `NOESIS_Thesis_Major_Project_Report.docx` / `.pdf` | **December 2026** — 68 pages, 9 chapters + appendices A–C |
+| Major Project Report (thesis) | `NOESIS_Thesis_Major_Project_Report.docx` / `.pdf` | **December 2026** — 69 pages, mentor diary, 9 chapters + appendices A–C |
 | Software Requirements Specification v1.0 | `NOESIS_SRS_v1.0.docx` / `.pdf` | October 2026 — 157 pages, 65 FRs, 33 NFRs, 18 use cases, 42 API operations |
 | End-term presentation (UPES template) | `NOESIS_Final_Project_Presentation.pptx` / `.pdf` | October 2026 — 28 slides with speaker notes |
 | Figures | `figures/` | October 2026 — 32 diagrams + 14 charts (PNG, 230 dpi) |
@@ -13,7 +13,7 @@
 
 The report now describes the current system: LLM-driven agents with deterministic fallback, authentication on every resource route, the persistent knowledge base, the live dashboard, the functional-correctness evaluation harness and the NVIDIA Jetson Orin deployment. Every number is measured, derived or reported, and labelled as such; figures kept from the October build say so in their captions.
 
-Changes made on request: the Head of Department / Cluster signature line was removed from the certificate; appendices C (API exchanges), D (configuration reference), F (reconciliation of earlier claims) and G (reproduction commands) were removed, and the former Appendix E is now Appendix C; the title page is dated December 2026. Layout fixes: no blank or near-empty pages, the abstract and the list of abbreviations each fit on one page.
+Changes made on request: the Head of Department / Cluster signature line was removed from the certificate; appendices C (API exchanges), D (configuration reference), F (reconciliation of earlier claims) and G (reproduction commands) were removed, and the former Appendix E is now Appendix C; the title page is dated December 2026; a mentor diary page (seven meetings, September–December 2026, with a signature space per meeting) follows the Acknowledgement; one dark-navy colour scheme replaces the mixed blues. Layout fixes: no blank or near-empty pages, the abstract and the list of abbreviations each fit on one page.
 
 ## Key measured results (December 2026)
 - Backend: 378/378 tests pass; 74.6 % line coverage; strict mypy: no errors in 78 files.
