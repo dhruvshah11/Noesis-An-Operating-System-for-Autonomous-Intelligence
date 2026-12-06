@@ -4,7 +4,7 @@
 
 ## 5.1 Repository Layout and Technology Stack
 
-The Noesis repository is organised as a monorepo with four top-level directories. (i) `backend/` is the Python 3.11+ kernel implementing the Capability Ring and Cognition Ring (§3.1), managed with Poetry, typed with Pydantic v2, tested with pytest + hypothesis for property-based testing of the mask gates, and exposing an HTTP v1 API via FastAPI. (ii) `frontend/` is the TypeScript Next.js 14 App Router dashboard, managed with pnpm, typed with strict TypeScript 5.4, styled with Tailwind CSS v3, and using Recharts for pipeline visualisation. (iii) `docs/` contains `thesis/chapters/` (this document), `paper/` (the CODS-COMAD 2027 submission), and `eval/` (the C3 reproducibility manifest). (iv) `infra/` contains the laptop-first Docker Compose file (Ollama + Qdrant + Redis + FastAPI + Next.js) and the optional Jetson Orin Nano W16 JetPack 6.x provisioning scripts. The technology stack is deliberately chosen for commodity consumer-grade hardware rather than cloud clusters: the default inference model is `qwen2.5-coder:7b-instruct-q4_K_M`, a 4-bit quantised 7B code model that fits comfortably in 6 GB VRAM and runs at ~25 tok/s on a consumer RTX 4060 laptop GPU via Ollama; cloud API adapters are provided for baseline comparison but are not the default. Dependency counts are kept small: the backend kernel has ≤ 12 direct runtime dependencies (pydantic, fastapi, uvicorn, httpx, redis, qdrant-client, typer, hypothesis, pytest, numpy, pyyaml, python-multipart) to minimise CVE surface and simplify Rakshak (Security) audits.
+The Noesis repository is organised as a monorepo with four top-level directories. (i) `backend/` is the Python 3.11+ kernel implementing the Capability Ring and Cognition Ring (§3.1), managed with uv, typed with Pydantic v2 and checked with strict mypy, tested with pytest, and exposing an HTTP v1 API via FastAPI. (ii) `frontend/` is the TypeScript Next.js 14 App Router dashboard, managed with npm, typed with strict TypeScript 5.6, styled with Tailwind CSS v3, and using Recharts for charts. (iii) `docs/` contains `thesis/chapters/` (this document), `paper/` (the CODS-COMAD 2027 submission), and `eval/` (the C3 reproducibility manifest). (iv) The repository root holds the laptop Docker Compose file (Ollama, backend, dashboard; `docker-compose.gpu.yml` adds GPU access), and `deploy/jetson/` holds the Jetson Orin setup script, compose file and test script. The technology stack is deliberately chosen for commodity consumer-grade hardware rather than cloud clusters: the default inference model is `qwen2.5-coder:7b-instruct-q4_K_M`, a 4-bit quantised 7B code model that fits in 6 GB of VRAM, served by Ollama (on 8 GB Jetson boards the setup script selects `qwen2.5-coder:3b` instead); cloud API adapters are provided for baseline comparison but are not the default. The backend declares 21 direct runtime dependencies (among them FastAPI, Uvicorn, Pydantic, httpx, SQLAlchemy with aiosqlite, Alembic, structlog, passlib, slowapi, pypdf and Typer); the Qdrant client is an optional extra. Keeping this set small limits the CVE surface and simplifies Rakshak (Security) audits.
 
 **Table 5.1 — Top-level repository layout (capstone-shipped paths only)**
 
@@ -26,21 +26,25 @@ The Noesis repository is organised as a monorepo with four top-level directories
 
 ## 5.2 Kernel Implementation Highlights
 
-The three kernels modules (`capability.py`, `types.py`, `memory/bus.py`) share a deliberate coding style: no dynamic dispatch, no metaclasses, no `getattr()`/`setattr()` on sensitive types, exhaustive `match/case` or `if/elif` chains for all 12 roles and 6 tiers, and `hypothesis` property-based tests that fuzz the mask gates with 10 000 random tuples per release. The C2 spawn-and-invoke gates are implemented as pure functions operating on immutable Pydantic models — the gates have no side effects, so they can be exhaustively unit tested without bringing up the rest of the system. Table 5.2 summarises test coverage for the kernel modules, all measured with `coverage.py` and failing CI if branch coverage drops below 98%.
+The core modules (`kernel/capabilities.py`, `types.py`, `memory/bus.py`) share a deliberate coding style: no dynamic dispatch, no metaclasses, no `getattr()`/`setattr()` on sensitive types, exhaustive `match/case` or `if/elif` chains for all 12 roles and 6 tiers. The C2 spawn-and-invoke gates are implemented as pure functions operating on immutable Pydantic models — the gates have no side effects, so they can be exhaustively unit tested without bringing up the rest of the system. Table 5.2 reports measured test coverage for the core modules (`pytest --cov --cov-branch`, combined line and branch coverage). CI enforces a 40 % minimum for the whole package; there are no per-module thresholds and no property-based tests.
 
-**Table 5.2 — Kernel Test Coverage (CI gate thresholds)**
+**Table 5.2 — Measured test coverage of the core modules (378 backend tests, December 2026)**
 
-| Module | Statement coverage | Branch coverage | Property-based tests | CI gate threshold |
-|---|---|---|---|---|
-| `noesis.kernel.capability` | 100% | 100% | 12 hypothesis strategies: random masks, random signatures, random role×tier×ops tuples | ≥ 98% branch, or CI fails |
-| `noesis.kernel.types` | 99.4% | 99.1% | 6 strategies, deterministic uuid5 equality | ≥ 98% branch |
-| `noesis.memory.bus` | 99.7% | 99.2% | 8 strategies, tier-adjacency invariant, Vivechak signature invariant | ≥ 98% branch |
-| `noesis.agents.roster` | 98.1% | 97.9% | 10 strategies, spawn mask, Kriyākārī loop counter ≤ 3 | ≥ 96% branch |
-| `noesis.tools.registry` | 100% | 100% | 9 strategies, invoke mask, required_cap invariant | ≥ 98% branch |
+| Module | Statements | Line + branch coverage |
+|---|---|---|
+| `noesis/kernel/capabilities.py` | 59 | 70 % |
+| `noesis/api/middleware/capability_gate.py` | 88 | 72 % |
+| `noesis/types.py` | 340 | 100 % |
+| `noesis/memory/bus.py` | 90 | 88 % |
+| `noesis/memory/tiers.py` | 225 | 93 % |
+| `noesis/memory/promotion.py` | 213 | 88 % |
+| `noesis/agents/core.py` | 1 265 | 80 % |
+| `noesis/tools/__init__.py` | 709 | 72 % |
+| **Whole package** | **10 775** | **70 % (74.6 % line coverage)** |
 
 ### 5.2.1 C2 Non-Bypassability Structural Audit
 
-The C2 non-bypassability claim relies on structural grep-level invariants as much as on unit tests. The CI configuration includes a mandatory `grep` audit step that runs on every pull request and fails the build if any of the following forbidden patterns are found outside the allowed files: (i) `subprocess\.Popen|subprocess\.run|os\.system` must appear only in `backend/noesis/tools/registered/*.py` (inside tool bodies), never elsewhere; (ii) `pathlib\..*\.write_text|open\(.*['\"]w['\"]` must appear only in tool bodies or in `memory/bus.py::atomic_write` (a single internal helper); (iii) `random\.(random|randint|shuffle|uuid4|choices)` must *never* appear in `backend/noesis/kernel/*`, `backend/noesis/agents/*`, or `backend/noesis/memory/*` — only the seeded `Mulberry32PRNG` class may be used there; (iv) `uuid\.uuid4` must never appear outside adapters, only `uuid.uuid5` with a fixed namespace. This grep gate is deliberately crude — it catches regressions that unit tests might miss if someone refactors the call graph.
+The C2 non-bypassability argument rests on code structure as well as on unit tests. The following audit patterns describe the intended structure; they are checked by hand and are **not** enforced by a CI step. (i) Process execution (`subprocess`, `os.system`) should appear only where a component must run external programs: on the current code these are the tool implementations (`tools/__init__.py`), the CLI and the benchmark grader, which runs candidate programs in an isolated subprocess. (ii) File writes by agents should go through the tool registry. (iii) and (iv) The original plan forbade `random` and `uuid4` in kernel, agent and memory modules. The current code does use them there, to generate identifiers and choices on the normal, model-calling path. The reproducibility of the deterministic path is therefore established empirically by the determinism manifest (§6.2) rather than by this audit.
 
 ## 5.3 Noesis-SE50 Benchmark Implementation
 
