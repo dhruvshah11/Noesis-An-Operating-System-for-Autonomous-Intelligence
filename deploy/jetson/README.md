@@ -32,6 +32,8 @@ The script:
 4. Installs Ollama with the official installer (it supports JetPack 5 and 6), starts it, and pulls the chat model and `nomic-embed-text`.
 5. Builds and starts the API (port 8000) and dashboard (port 3000), then prints the URL.
 
+Before downloading anything it checks that your user can run Docker and that ports 8000 and 3000 are free. If your user is not in the `docker` group yet, it tells you to run `sudo usermod -aG docker $USER && newgrp docker`. If another service on the board already uses one of the ports, set `API_PORT` / `WEB_PORT` in `.env` to free ports and run `./setup.sh` again.
+
 Options:
 
 - `--container-ollama`: run Ollama from a [jetson-containers](https://github.com/dusty-nv/jetson-containers) image (`dustynv/ollama:r36.4.0` on R36, `r35.4.1` on R35; set `OLLAMA_IMAGE` to choose another tag) instead of a native install.
@@ -39,7 +41,7 @@ Options:
 
 ## Networking
 
-All services use host networking. Ollama stays on `127.0.0.1:11434`; only the dashboard (3000) and API (8000) are reachable from the LAN. If the board is on an untrusted network, put it behind a firewall or a reverse proxy with TLS. The dashboard proxies API calls itself, so exposing only port 3000 is enough.
+All services use host networking. Ollama stays on `127.0.0.1:11434`; only the dashboard (`WEB_PORT`, default 3000) and API (`API_PORT`, default 8000) are reachable from the LAN. If the board is on an untrusted network, put it behind a firewall or a reverse proxy with TLS. The dashboard proxies API calls itself, so exposing only the dashboard port is enough.
 
 ## Operating it
 

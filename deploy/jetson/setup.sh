@@ -79,6 +79,10 @@ CHAT_MODEL=${CHAT_MODEL}
 EMBED_MODEL=${EMBED_MODEL}
 AUTH_MODE=required
 ALLOW_REGISTRATION=false
+# Ports on the board (host networking). Change them if another service
+# already listens on 8000 / 3000, then re-run ./setup.sh.
+API_PORT=8000
+WEB_PORT=3000
 # Optional unattended admin (otherwise the first browser visit creates it):
 ADMIN_EMAIL=
 ADMIN_PASSWORD=
@@ -90,6 +94,22 @@ else
 fi
 # Values from .env win over the auto-detected ones.
 set -a; . ./.env; set +a
+API_PORT=${API_PORT:-8000}
+WEB_PORT=${WEB_PORT:-3000}
+
+# Host networking shares the board's ports: make sure nothing else holds
+# them before downloading anything. Our own containers are stopped first so
+# a re-run does not trip over the previous one.
+docker compose --env-file .env stop backend frontend >/dev/null 2>&1 || true
+# A successful TCP connect means something listens there (bash built-in,
+# no extra tools needed).
+port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+for pv in "API_PORT:${API_PORT}" "WEB_PORT:${WEB_PORT}"; do
+  var=${pv%%:*}; port=${pv#*:}
+  if port_busy "$port"; then
+    die "Port ${port} is already in use by another program (find it with: sudo ss -ltnp 'sport = :${port}'). Stop it, or set ${var}=<free port> in deploy/jetson/.env and re-run ./setup.sh."
+  fi
+done
 
 # --- 5. Model server --------------------------------------------------
 PROFILE=()
@@ -135,10 +155,11 @@ else
   say "Building and starting Noesis (first build on the device can take 10-20 minutes)"
   docker compose --env-file .env "${PROFILE[@]}" up -d --build backend frontend
 fi
-for i in $(seq 1 90); do curl -fsS http://127.0.0.1:8000/health/livez >/dev/null 2>&1 && break; sleep 2; done
-curl -fsS http://127.0.0.1:8000/health/livez >/dev/null || die "Backend did not become healthy: docker compose logs backend"
-MODEL_STATE=$(curl -fsS http://127.0.0.1:8000/v1/health/readyz | grep -o '"llm":{[^}]*}' || true)
+API=http://127.0.0.1:${API_PORT}
+for i in $(seq 1 90); do curl -fsS "${API}/health/livez" >/dev/null 2>&1 && break; sleep 2; done
+curl -fsS "${API}/health/livez" >/dev/null || die "Backend did not become healthy on port ${API_PORT}: docker compose logs backend"
+MODEL_STATE=$(curl -fsS "${API}/v1/health/readyz" | grep -o '"llm":{[^}]*}' || true)
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-say "Noesis is up:  http://${IP:-localhost}:3000   (API health: http://${IP:-localhost}:8000/health/readyz)"
+say "Noesis is up:  http://${IP:-localhost}:${WEB_PORT}   (API health: http://${IP:-localhost}:${API_PORT}/health/readyz)"
 say "Model status: ${MODEL_STATE:-see Settings page}"
 say "Logs: docker compose logs -f backend   ·   Stop: docker compose down"
