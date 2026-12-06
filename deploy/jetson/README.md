@@ -76,3 +76,32 @@ Generation speed depends on the board, power mode and model size; measure your s
 - One run at a time (`MAX_CONCURRENT_RUNS=1`): a second concurrent generation only slows both down.
 - Models stay loaded for 24 h (`OLLAMA_KEEP_ALIVE`; set by the compose file for containerised Ollama and by a systemd override that `setup.sh` writes for native Ollama), so they are not reloaded for every request.
 - If runs time out on the Orin Nano, use a smaller model (`qwen2.5-coder:1.5b`) or raise `LLM_TIMEOUT` in `.env`.
+
+## Troubleshooting
+
+Problems seen on a real Orin (JetPack 6, L4T R36.4.7) and their fixes:
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `permission denied while trying to connect to the docker API` | Your user is not in the `docker` group yet. | `sudo usermod -aG docker $USER`, then log out and back in (or run `newgrp docker` in each open terminal). Until then, `sudo docker compose ...` works. |
+| `setup.sh` says a port is already in use | Another service on the board listens on 8000 or 3000 (host networking shares the board's ports). | Set `API_PORT` / `WEB_PORT` in `.env` to free ports and run `./setup.sh` again. `sudo ss -ltnp 'sport = :8000'` shows what holds a port. |
+| Building the images runs out of memory | 8 GB boards have little swap by default. | `sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile` |
+| Chromium or Firefox does not open on the board | The snap packages of both browsers fail on JetPack 6 with recent `snapd` versions. | Open the dashboard from a phone or laptop on the same network (`http://<board-ip>:3000`), or install a browser that is not a snap: `sudo apt install -y epiphany-browser`. |
+| Clicking the URL in the terminal opens the page source in a text editor | No default web browser is set. | Open the URL in a browser instead. |
+| The dashboard address stops working after a reboot | The board got a new IP address from the router. | `hostname -I` shows the current one. |
+
+To restart the stack later (data, accounts and documents are kept in Docker volumes):
+
+```bash
+cd ~/noesis/deploy/jetson && docker compose --env-file .env up -d
+```
+
+## Running the evaluation on the board
+
+The backend image ships the evaluation scripts and uses the board's model and Ollama. From `deploy/jetson`:
+
+```bash
+docker compose --env-file .env exec backend python scripts/eval_codegen.py --benchmark humaneval --system baseline --temperature 0 --outdir /app/eval
+```
+
+Repeat with `--system noesis`, then with `--benchmark mbpp`; copy the results out with `docker compose cp backend:/app/eval ./eval-results`. See [`docs/eval/README.md`](../../docs/eval/README.md) for the statistics and how to compare runs.
