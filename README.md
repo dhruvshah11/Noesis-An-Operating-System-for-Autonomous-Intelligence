@@ -15,7 +15,7 @@ Runs on a laptop, a server, or an **NVIDIA Jetson Orin** with a local model. No 
 
 [Quick start](#quick-start-docker) · [Use it from your tools](#use-it-from-your-tools) · [How a run works](#how-a-run-works) · [Architecture](#architecture) · [Jetson Orin](#nvidia-jetson-orin)
 
-<img src="docs/assets/chat.png" alt="A Noesis chat: the goal, the agents' answer, the executor verdict with critic scores, run steps and the files that were written" width="880">
+<img src="docs/assets/orchestration.png" alt="A finished run: the orchestrator at the centre with the eleven other agents around it, all ticked, next to the list of what each one did" width="880">
 
 </div>
 
@@ -24,6 +24,7 @@ Runs on a laptop, a server, or an **NVIDIA Jetson Orin** with a local model. No 
 ## Why Noesis
 
 - **Your data stays on your machine.** A local model through [Ollama](https://ollama.com), SQLite for storage, no external service required. Hosted models are an option, not a dependency.
+- **Twelve agents, each with a job, and you can watch them do it.** Every run is carried out by an orchestrator and eleven specialists. The dashboard shows them light up as they work and lists what each one actually did.
 - **Agents that check their own work.** The coding agent writes complete files into a sandboxed workspace, runs `pytest` on them and repairs failures. A failing test is reported as a failed step, not papered over.
 - **Answers from your documents, with citations.** Upload PDF, DOCX, Markdown, HTML or CSV; retrieval is hybrid (BM25 + embeddings) and every claim points back to a passage.
 - **Nothing happens off the record.** Each agent gets only the capabilities its job needs. Every model call, tool call, search and memory access is a kernel syscall: checked, and written to a permanent, hash-chained [audit log](#audit-log) together with who was behind it. Calls outside the capability table are denied and logged.
@@ -159,15 +160,33 @@ What this does not do: someone with write access to the database could rewrite t
 
 ## How a run works
 
-You give Noesis a goal ("write a module that parses ISO-8601 durations, with tests", "what does my handbook say about power budgets?").
+You give Noesis a goal ("write a module that parses ISO-8601 durations, with tests", "what does my handbook say about power budgets?"). Twelve kinds of agent carry it out, in five phases. Each is spawned by the **kernel** with only the capabilities its job needs; every model call, tool call, search and memory access is a kernel **syscall**, checked against that capability table and recorded. A call outside the table is denied and logged.
 
-1. **Plan.** The planner agent asks the model to split the goal into 2–6 steps and assigns each to a specialist agent. Relevant long-term memories and the conversation so far are part of the prompt.
-2. **Execute.** Each step runs as its own agent, spawned by the **kernel** with only the capabilities that agent needs. Every model call, tool call, document search and memory lookup is a kernel **syscall**, checked against that capability table and recorded as a trace span. A call outside the table is denied and logged.
-3. **Verify.** The coding agent writes complete files into a sandboxed workspace, runs `pytest` on them in a subprocess, and repairs the code (up to twice) when tests fail. Failing tests are reported as a failed step, not hidden.
-4. **Sign off.** The runtime writes a final answer from the step results, the critic scores it, and the executor issues a verdict (sign off / needs review / reject) against explicit acceptance criteria: no failed steps, no steps that could not run, critic quality, reflection confidence.
-5. **Remember.** The run is stored as an episodic memory; documents you upload are chunked and indexed for the RAG agent, with citations back to the document and passage.
+| Phase | Agent | What it does in a run | Calls the model |
+|---|---|---|---|
+| Context | **Memory** | Recalls long-term memories that bear on the goal | no |
+| | **RAG** | Checks whether your uploaded documents are relevant and tells the planner which ones | no |
+| Plan | **Planner** | Splits the goal into 2–6 steps and assigns each to a specialist | yes |
+| | **Orchestrator** | Sorts the steps by their dependencies into waves and dispatches them | no |
+| Work | **Research** | Works out the approach | yes |
+| | **Coding** | Writes complete files into a sandboxed workspace, runs `pytest`, repairs failures (up to twice) | yes |
+| | **RAG**, **Memory**, **Tool** | Answer from documents with citations, recall or store facts, use workspace tools, when the plan calls for them | when assigned |
+| Review | **Reflection** | Reviews the combined results for gaps | yes |
+| | **Tool** | Takes stock of the workspace: which files exist, which this run wrote | no |
+| | **Executor** | Writes the final answer from the step results | yes |
+| | **Judge** | Checks the answer against what was actually done; an answer that hides a failed step or is empty loses to a factual digest of the results | no |
+| | **Critic** | Scores the answer | yes |
+| Close | **Executor** | Signs off, asks for review or rejects, against explicit criteria: no failed steps, no steps that could not run, critic quality, reflection confidence | no |
+| | **Memory** | Stores the run as an episodic memory | no |
+| | **Supervisor** | Reports on the whole run: what succeeded, what failed, what fell back, what was slowest | no |
+
+The agents that do not call the model do retrieval, bookkeeping and rule-based checks, so involving all twelve costs no extra model time: a run makes the same model calls as the plan needs (planner, each step, the answer, the critic). On a Jetson that is what decides how long a run takes.
+
+Failing tests are reported as a failed step, not hidden, and the Judge enforces that on the final answer too.
 
 Without a model (`LLM_MODE=off`, or the model is not reachable) the same pipeline runs on deterministic heuristics. Coding steps then say they need a model instead of pretending to write code. This mode also keeps tests and the reproducibility manifest deterministic.
+
+<p align="center"><img src="docs/assets/orchestration-live.png" alt="A run in progress in the chat: the coding agent is working, earlier agents are ticked, later ones are waiting" width="560"></p>
 
 ## The dashboard
 
@@ -176,7 +195,7 @@ Without a model (`LLM_MODE=off`, or the model is not reachable) the same pipelin
 | <img src="docs/assets/documents.png" alt="Documents page with hybrid search results"> | <img src="docs/assets/observability.png" alt="Observability page with syscall chart and trace log"> |
 | **Documents**: drag-and-drop upload, hybrid search with citations | **Observability**: syscall chart, trace log with denials highlighted, model-router profiles, usage |
 
-Also: **Chat** (live plan and step progress, verdict, workspace files), **Runs** (every step with its report: pytest output, retrieved passages, reflection issues, tool calls), **Memory** (typed long-term memories, recall ranked by relevance, importance and recency), **Agents** (the 12-agent roster with each agent's capability set, plus an invoke playground), **Audit log** (the permanent record, with chain verification and export) and **Settings** (model status, API keys, service health).
+Also: **Chat** (the agents at work live, the answer, verdict, workspace files), **Runs** (the orchestration view of a run and every step with its report: pytest output, retrieved passages, reflection issues, tool calls), **Memory** (typed long-term memories, recall ranked by relevance, importance and recency), **Agents** (the 12-agent roster with each agent's capability set, plus an invoke playground), **Audit log** (the permanent record, with chain verification and export) and **Settings** (model status, API keys, service health).
 
 The screenshots on this page were taken with the scripted demo model that ships in `backend/scripts/fake_ollama.py` (shown as `fake-coder`), so they can be reproduced without a GPU. The pipeline, the tests it runs and the traces are real; the wording of the answers comes from the script.
 
@@ -242,7 +261,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to propose a change.
                         web_fetch · sandbox BM25 + vectors)    recall)
 ```
 
-- **Agents** (`backend/noesis/agents/`): planner, research, coding, RAG, memory, tool, reflection, judge, critic, executor, supervisor, orchestrator. Each declares `required_capabilities`; model-backed paths fall back to heuristics on outage.
+- **Agents** (`backend/noesis/agents/`): planner, research, coding, RAG, memory, tool, reflection, judge, critic, executor, supervisor, orchestrator. Each declares `required_capabilities`; model-backed paths fall back to heuristics on outage. All twelve take part in every run (`backend/noesis/services/orchestration.py` records who did what).
 - **Kernel** (`backend/noesis/kernel/`): capability table per spawned agent, syscall dispatch, span ring buffer, scheduler, allocator, model router.
 - **Runtime** (`backend/noesis/services/`): `kernel_services.py` (plan execution, synthesis, verdict), `runs.py` (background runs + SSE), `knowledge.py` (documents, chunks, hybrid retrieval, memory), `assistant.py` (grounded chat and tool sessions for the OpenAI-compatible API and MCP), `llm_setup.py` (model probe).
 - **Integrations** (`backend/noesis/api/routes/`): `openai_compat.py`, `mcp_server.py`, `v1_keys.py`.

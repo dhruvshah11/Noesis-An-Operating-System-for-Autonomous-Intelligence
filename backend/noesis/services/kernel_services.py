@@ -37,8 +37,14 @@ from noesis.agents.core import (
     AgentRunContext,
     CriticAgent,
     ExecutorAgent,
+    JudgeAgent,
+    MemoryAgent,
+    OrchestratorAgent,
     PlannerAgent,
     PlannerReport,
+    RAGAgent,
+    SupervisorAgent,
+    ToolAgent,
 )
 from noesis.agents.llm import KernelLLM, KernelSyscalls, KernelToolGateway, LLMUnavailable, clip
 from noesis.agents.prompts import SYNTHESIS_SYSTEM
@@ -48,6 +54,7 @@ from noesis.kernel.capabilities import (
     CapabilityToken,
 )
 from noesis.logging import get_logger
+from noesis.services.orchestration import Orchestration, RunScope
 from noesis.tools import (
     FilesTool,
     PythonSandboxTool,
@@ -99,6 +106,8 @@ def mint_token(
 
 
 ALL_CAPABILITIES: tuple[Capability, ...] = tuple(Capability(op=op) for op in CapabilityOp)
+# How an agent's task status reads as a stage of the run.
+_STAGE_STATUS = {TaskStatus.SUCCESS: "done", TaskStatus.AWAITING_INPUT: "skipped", TaskStatus.FAILED: "failed", TaskStatus.SKIPPED: "skipped"}
 MODEL_CAP = Capability(CapabilityOp.MODEL_INFERENCE, "*")
 
 # ---------------------------------------------------------------------------
@@ -177,6 +186,10 @@ class RunOutcome:
     workspace: str = ""
     files: list[str] = field(default_factory=list)
     llm_model: str | None = None
+    # Which agent did what, in order (see ``noesis.services.orchestration``).
+    orchestration: list[dict[str, Any]] = field(default_factory=list)
+    judge: dict[str, Any] = field(default_factory=dict)
+    supervisor: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -195,6 +208,9 @@ class RunOutcome:
             "workspace": self.workspace,
             "files": self.files,
             "llm_model": self.llm_model,
+            "orchestration": self.orchestration,
+            "judge": self.judge,
+            "supervisor": self.supervisor,
         }
 
 
@@ -203,6 +219,19 @@ class RunOutcome:
 # ---------------------------------------------------------------------------
 
 _AGENT_REGISTRY: dict[str, type[Agent]] = {at.value: cls for at, cls in AgentRoster.registry().items()}
+
+
+def _recall_summary(report: dict[str, Any]) -> str:
+    count = int(report.get("items_processed") or 0)
+    if not count:
+        return "Nothing relevant is remembered yet."
+    return f"Recalled {count} relevant {'memory' if count == 1 else 'memories'}."
+
+
+def _inventory_summary(report: dict[str, Any], run_files: list[str]) -> str:
+    listing = next((str(c.get("stdout") or "") for c in report.get("call_log") or [] if c.get("ok")), "")
+    total = len([ln for ln in listing.splitlines() if ln.strip()])
+    return f"{total} file(s) in the workspace; this run wrote {len(run_files)}."
 
 
 def _agent_for(step: PlanStep) -> Agent | None:
@@ -666,34 +695,174 @@ class AgentSvc:
             )
         return criteria
 
-    def _finish(
-        self, plan: ExecutionPlan, results: list[StepRunResult], files: list[str], llm: AgentLLM | None
-    ) -> tuple[str, dict[str, Any], dict[str, Any]]:
-        """Synthesis → critic → executor verdict (runs in a worker thread)."""
-        answer = ""
+    def _write_candidates(self, plan: ExecutionPlan, results: list[StepRunResult], files: list[str], llm: AgentLLM | None) -> list[dict[str, str]]:
+        """Candidate final answers: the model's (when there is a model) and a digest of the step results."""
+        candidates: list[dict[str, str]] = []
         if llm is not None:
             try:
-                answer = self._synthesize_llm(plan, results, files, llm)
+                written = self._synthesize_llm(plan, results, files, llm)
+                if written.strip():
+                    candidates.append({"id": "model", "text": written})
             except LLMUnavailable as exc:
                 log.warning("runtime.synthesis_fallback", error=str(exc)[:200])
-        if not answer:
-            answer = self._synthesize_heuristic(plan, results, files)
-        token = mint_token(subject="finisher")
-        ctx = AgentRunContext(token=token, capabilities=ALL_CAPABILITIES, tools=self._tools or ToolRegistry(), llm=llm)
-        critic_out = CriticAgent().run({"draft": answer, "goal": plan.goal}, ctx)
+        candidates.append({"id": "digest", "text": self._synthesize_heuristic(plan, results, files)})
+        return candidates
+
+    def _review_ctx(self, llm: AgentLLM | None) -> AgentRunContext:
+        return AgentRunContext(token=mint_token(subject="finisher"), capabilities=ALL_CAPABILITIES, tools=self._tools or ToolRegistry(), llm=llm)
+
+    def _criticize(self, answer: str, plan: ExecutionPlan, llm: AgentLLM | None) -> dict[str, Any]:
+        out = CriticAgent().run({"draft": answer, "goal": plan.goal}, self._review_ctx(llm))
+        return dict(out.get("report") or {})
+
+    def _sign_off(
+        self, answer: str, plan: ExecutionPlan, results: list[StepRunResult], critic: dict[str, Any], llm: AgentLLM | None
+    ) -> dict[str, Any]:
         status_by_id = {r.step_id: r.status for r in results}
         judged = plan.model_copy(deep=True)
         for st in judged.steps:
             st.status = status_by_id.get(st.id, TaskStatus.SKIPPED)
-        exec_out = ExecutorAgent().run(
-            {
-                "final_answer": answer,
-                "plan": judged,
-                "accept_criteria": self._acceptance(answer, results, critic_out.get("report") or {}),
-            },
-            ctx,
+        state = {"final_answer": answer, "plan": judged, "accept_criteria": self._acceptance(answer, results, critic)}
+        return dict(ExecutorAgent().run(state, self._review_ctx(llm)).get("report") or {})
+
+    def _finish(
+        self, plan: ExecutionPlan, results: list[StepRunResult], files: list[str], llm: AgentLLM | None
+    ) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        """Synthesis → critic → executor verdict in one go (kept for direct callers)."""
+        answer = self._write_candidates(plan, results, files, llm)[0]["text"]
+        critic = self._criticize(answer, plan, llm)
+        return answer, critic, self._sign_off(answer, plan, results, critic, llm)
+
+    # -- orchestration stages ----------------------------------------------
+
+    async def _support(
+        self,
+        orch: Orchestration,
+        agent: Agent,
+        phase: str,
+        title: str,
+        state: dict[str, Any],
+        *,
+        run_id: UUID,
+        conversation_id: UUID | None,
+        user_id: str | None,
+        registry: ToolRegistry | None = None,
+        summarize: Callable[[dict[str, Any]], str] | None = None,
+    ) -> dict[str, Any]:
+        """Run one supporting agent as its own kernel agent and record what it did.
+
+        Returns the agent's report (empty when it failed).  These agents work
+        without the model: retrieval, bookkeeping and rule-based checks.
+        """
+        stage = await orch.begin(agent.agent_type.value, phase, title)
+        loop = asyncio.get_running_loop()
+        caps = tuple(agent.required_capabilities)
+        handle = self._spawn(agent.agent_type.value, f"{stage.id}-{run_id.hex[:8]}", run_id, caps, conversation_id)
+        tools: Any = registry or self._tools or ToolRegistry()
+        syscalls: KernelSyscalls | None = None
+        if handle is not None and self._kernel is not None:
+            self._kernel.bind_context(handle, tools=registry, user_id=user_id)
+            syscalls = KernelSyscalls(kernel=self._kernel, handle=handle, loop=loop)
+            if registry is not None:
+                tools = KernelToolGateway(registry=registry, kernel=self._kernel, handle=handle, loop=loop)
+        ctx = AgentRunContext(
+            token=mint_token(subject=f"{agent.name}:{run_id.hex[:8]}", capabilities=caps),
+            capabilities=caps,
+            tools=tools,
+            request_id=run_id.hex,
+            workspace_id=str(conversation_id) if conversation_id else None,
+            syscalls=syscalls,
         )
-        return answer, critic_out.get("report") or {}, exec_out.get("report") or {}
+        try:
+            out = await asyncio.to_thread(agent.run, state, ctx)
+        except Exception as exc:
+            await orch.end(stage, "failed", f"{type(exc).__name__}: {exc}")
+            return {}
+        finally:
+            if handle is not None and self._kernel is not None:
+                self._kernel.release_agent(handle)
+        report = dict(out.get("report") or {}) if isinstance(out, dict) else {}
+        code = out.get("status") if isinstance(out, dict) else None
+        status = _STAGE_STATUS.get(TaskStatus(code) if isinstance(code, int) else TaskStatus.SUCCESS, "done")
+        await orch.end(stage, status, summarize(report) if summarize else str(report.get("summary") or ""))
+        return report
+
+    async def recall_memories(self, orch: Orchestration, goal: str, *, run_id: UUID, conversation_id: UUID | None, user_id: str | None) -> str | None:
+        """Memory agent: what Noesis already knows that bears on this goal (context for the planner)."""
+        if self._kernel is None or not user_id:
+            return None
+        report = await self._support(
+            orch,
+            MemoryAgent(),
+            "context",
+            "Recall what is already known",
+            {"goal": goal, "query": goal, "operation": "recall"},
+            run_id=run_id,
+            conversation_id=conversation_id,
+            user_id=user_id,
+            summarize=_recall_summary,
+        )
+        return f"Relevant memories:\n{report['summary']}" if report.get("items_processed") else None
+
+    async def ground_in_documents(
+        self, orch: Orchestration, goal: str, *, run_id: UUID, conversation_id: UUID | None, user_id: str | None
+    ) -> str | None:
+        """RAG agent: which of the user's documents bear on this goal (a hint for the planner, not the passages)."""
+        if self._kernel is None or not user_id:
+            return None
+
+        def summarize(report: dict[str, Any]) -> str:
+            sources = report.get("cited_sources") or []
+            if not report.get("chunks"):
+                return "No uploaded document matches this goal."
+            return f"{len(report['chunks'])} passage(s) look relevant, from: {', '.join(str(x) for x in sources[:4])}."
+
+        report = await self._support(
+            orch,
+            RAGAgent(),
+            "context",
+            "Check the user's documents",
+            {"goal": goal, "query": goal, "k": 3},
+            run_id=run_id,
+            conversation_id=conversation_id,
+            user_id=user_id,
+            summarize=summarize,
+        )
+        sources = [str(x) for x in report.get("cited_sources") or []]
+        if not sources:
+            return None
+        return f"The user's uploaded documents that may be relevant: {', '.join(sources[:4])}. Use the RAG agent for questions about them."
+
+    async def _stage_with_model(
+        self,
+        orch: Orchestration,
+        agent_type: AgentType,
+        phase: str,
+        title: str,
+        work: Callable[[AgentLLM | None], Any],
+        *,
+        run_id: UUID,
+        conversation_id: UUID | None,
+        user_id: str | None,
+        caps: tuple[Capability, ...],
+        llms: list[AgentLLM],
+    ) -> tuple[Any, Any]:
+        """Run ``work`` as a kernel agent of ``agent_type`` with model access; returns (stage, result)."""
+        stage = await orch.begin(agent_type.value, phase, title)
+        handle = self._spawn(agent_type.value, f"{stage.id}-{run_id.hex[:8]}", run_id, caps, conversation_id)
+        if handle is not None and self._kernel is not None:
+            self._kernel.bind_context(handle, user_id=user_id)
+        llm = self._llm_for(agent_type, handle, asyncio.get_running_loop())
+        if llm is not None and all(llm is not seen for seen in llms):
+            llms.append(llm)
+        try:
+            return stage, await asyncio.to_thread(work, llm)
+        except Exception as exc:
+            await orch.end(stage, "failed", f"{type(exc).__name__}: {exc}")
+            raise
+        finally:
+            if handle is not None and self._kernel is not None:
+                self._kernel.release_agent(handle)
 
     async def execute(
         self,
@@ -703,19 +872,33 @@ class AgentSvc:
         user_id: str | None = None,
         run_id: UUID | None = None,
         on_event: EventSink | None = None,
+        orchestration: Orchestration | None = None,
     ) -> RunOutcome:
-        """Run every step, then synthesize, critique and sign off."""
+        """Dispatch the plan, run every step, then write, judge, critique and sign off the answer.
+
+        Every part is done by one of the twelve agent types and recorded as a
+        stage of ``orchestration`` (created here when the caller has none).
+        """
         loop = asyncio.get_running_loop()
         started = time.perf_counter()
         run_id = run_id or self._new_id()
         workspace = self.workspace_for(str(conversation_id) if conversation_id else run_id.hex)
         registry = self._tools or build_tool_registry(workspace)
-        order = self._topological_order(plan)
+        orch = orchestration or Orchestration(run_id, on_event)
+        who: RunScope = {"run_id": run_id, "conversation_id": conversation_id, "user_id": user_id}
         await self._emit(on_event, {"type": "run_started", "run_id": str(run_id), "plan": plan.model_dump(mode="json"), "llm": self.llm_enabled})
+        # Orchestrator: turn the plan's dependencies into the order the steps run in.
+        dispatch = await self._support(orch, OrchestratorAgent(), "plan", "Dispatch the plan to the specialists", {"plan": plan}, **who)
+        by_id = {str(st.id): st for st in plan.steps}
+        order = [by_id[i] for i in dispatch.get("order") or [] if i in by_id]
+        if len(order) != len(plan.steps):
+            order = self._topological_order(plan)  # raises on circular dependencies
         results: dict[UUID, StepRunResult] = {}
         ordered: list[StepRunResult] = []
         for step in order:
             caps = self._required_caps(step)
+            phase = "review" if step.assigned_agent == AgentType.REFLECTION else "work"
+            stage = await orch.begin(step.assigned_agent.value, phase, step.description, kind="step", step_id=str(step.id))
             handle = self._spawn(step.assigned_agent.value, step.id.hex[:8], run_id, caps, conversation_id)
             tools: Any = registry
             syscalls: KernelSyscalls | None = None
@@ -754,25 +937,84 @@ class AgentSvc:
             results[step.id] = result
             ordered.append(result)
             await self._emit(on_event, {"type": "step_finished", "run_id": str(run_id), "step": result.to_dict()})
-        files_res = registry.invoke("files", {"operation": "tree", "path": "."}) if "files" in registry.names else None
-        files = [ln for ln in (files_res.stdout.splitlines() if files_res and files_res.success else []) if ln.strip()]
+            await orch.end(stage, _STAGE_STATUS.get(result.status, "done"), result.result_preview, {"mode": result.mode})
+        # Tool agent: take stock of the workspace through the files tool.
+        run_files = sorted({f for r in ordered for f in ((r.report or {}).get("files_written") or [])})
+        files: list[str] = []
+        if "files" in registry.names:
+            inventory = await self._support(
+                orch,
+                ToolAgent(),
+                "review",
+                "Take stock of the workspace",
+                {"calls": [{"name": "files", "args": {"operation": "tree", "path": "."}}], "capture_output": True},
+                registry=registry,
+                summarize=lambda r: _inventory_summary(r, run_files),
+                **who,
+            )
+            listing = next((str(c.get("stdout") or "") for c in inventory.get("call_log") or [] if c.get("ok")), "")
+            files = [ln for ln in listing.splitlines() if ln.strip()]
         # Only files this run wrote go into the answer; the workspace may hold
         # files from earlier turns of the same conversation.
-        run_files = sorted({f for r in ordered for f in ((r.report or {}).get("files_written") or [])})
-        fin_handle = self._spawn(
-            "executor", f"final-{run_id.hex[:8]}", run_id, (Capability(CapabilityOp.SEND_MESSAGE, "final_answer"),), conversation_id
+        llms: list[AgentLLM] = []
+        final_cap = (Capability(CapabilityOp.SEND_MESSAGE, "final_answer"),)
+        stage, candidates = await self._stage_with_model(
+            orch,
+            AgentType.EXECUTOR,
+            "review",
+            "Write the final answer",
+            lambda llm: self._write_candidates(plan, ordered, run_files, llm),
+            caps=final_cap,
+            llms=llms,
+            **who,
         )
-        fin_llm = self._llm_for(AgentType.EXECUTOR, fin_handle, loop)
-        try:
-            answer, critic, verdict = await asyncio.to_thread(self._finish, plan, ordered, run_files, fin_llm)
-        finally:
-            if fin_handle is not None and self._kernel is not None:
-                self._kernel.release_agent(fin_handle)
+        written_by_model = candidates[0]["id"] == "model"
+        await orch.end(
+            stage, "done", "Wrote the answer with the model." if written_by_model else "No model answer; assembled the answer from the step results."
+        )
+        # Judge: keep the answer that agrees with what the run actually did.
+        failed_steps = [r.description for r in ordered if r.status == TaskStatus.FAILED]
+        judge = await self._support(
+            orch,
+            JudgeAgent(),
+            "review",
+            "Check the answer against what was done",
+            {
+                "prompt": plan.goal,
+                "candidates": candidates,
+                "evidence": {"files_written": run_files, "failed_steps": failed_steps, "preferred": "model"},
+            },
+            **who,
+        )
+        answer = next((c["text"] for c in candidates if c["id"] == judge.get("winner_id")), candidates[0]["text"])
+        stage, critic = await self._stage_with_model(
+            orch,
+            AgentType.CRITIC,
+            "review",
+            "Score the answer",
+            lambda llm: self._criticize(answer, plan, llm),
+            caps=tuple(CriticAgent.required_capabilities),
+            llms=llms,
+            **who,
+        )
+        await orch.end(stage, "done", f"Overall quality {float(critic.get('overall_quality') or 0.0):.2f}.")
+        stage, verdict = await self._stage_with_model(
+            orch,
+            AgentType.EXECUTOR,
+            "close",
+            "Decide whether to sign off",
+            lambda llm: self._sign_off(answer, plan, ordered, critic, llm),
+            caps=final_cap,
+            llms=llms,
+            **who,
+        )
+        await orch.end(stage, "done", f"Verdict: {verdict.get('decision') or 'none'}.")
+        fin_llm = llms[0] if llms else None
         decision = str(verdict.get("decision") or "")
         status = {"signoff": "succeeded", "replan": "needs_review"}.get(decision, "failed")
-        fin_usage = getattr(fin_llm, "usage", None)
-        tokens_in = sum(r.tokens_in for r in ordered) + int(getattr(fin_usage, "tokens_in", 0) or 0)
-        tokens_out = sum(r.tokens_out for r in ordered) + int(getattr(fin_usage, "tokens_out", 0) or 0)
+        usages = [getattr(llm, "usage", None) for llm in llms]
+        tokens_in = sum(r.tokens_in for r in ordered) + sum(int(getattr(u, "tokens_in", 0) or 0) for u in usages)
+        tokens_out = sum(r.tokens_out for r in ordered) + sum(int(getattr(u, "tokens_out", 0) or 0) for u in usages)
         outcome = RunOutcome(
             run_id=run_id,
             plan=plan,
@@ -802,29 +1044,56 @@ class AgentSvc:
             )
             with contextlib.suppress(Exception):
                 await self._msg_repo.create(msg)
-        await self._remember(outcome, user_id)
+        await self._remember(orch, outcome, **who)
+        # Supervisor: an account of the whole run.
+        outcome.supervisor = await self._support(
+            orch,
+            SupervisorAgent(),
+            "close",
+            "Report on the run",
+            {"goal": plan.goal, "step_results": [r.to_dict() for r in ordered], "agents_spawned": len(orch.stages) + 1},
+            **who,
+        )
+        outcome.judge = judge
+        outcome.orchestration = orch.to_list()
         await self._emit(on_event, {"type": "run_finished", "run_id": str(run_id), "outcome": outcome.to_dict()})
         return outcome
 
-    async def _remember(self, outcome: RunOutcome, user_id: str | None) -> None:
-        """Keep an episodic memory of every finished run for later recall."""
-        kb = self._kernel._services.get("knowledge") if self._kernel is not None else None
-        if kb is None or not user_id:
+    async def _remember(self, orch: Orchestration, outcome: RunOutcome, *, run_id: UUID, conversation_id: UUID | None, user_id: str | None) -> None:
+        """Memory agent: keep an episodic memory of the finished run for later recall."""
+        if self._kernel is None or not user_id or self._kernel._services.get("knowledge") is None:
             return
+        from noesis.kernel.kernel import SysCall
+
+        stage = await orch.begin(AgentType.MEMORY.value, "close", "Remember this run")
         content = f"Goal: {outcome.plan.goal}\nOutcome ({outcome.status}): {clip(outcome.final_answer, 1200)}"
         if outcome.files:
             content += f"\nFiles: {', '.join(outcome.files[:20])}"
+        payload = {
+            "content": content,
+            "memory_type": "episodic",
+            "importance": 0.7 if outcome.status == "succeeded" else 0.4,
+            "summary": f"{outcome.status}: {outcome.plan.goal[:180]}",
+            "metadata": {"source": "run"},
+            "zone": "episodic",
+        }
+        handle = self._spawn(
+            AgentType.MEMORY.value, f"{stage.id}-{run_id.hex[:8]}", run_id, tuple(MemoryAgent.required_capabilities), conversation_id
+        )
         try:
-            await kb.store_memory(
-                user_id=user_id,
-                content=content,
-                memory_type="episodic",
-                importance=0.7 if outcome.status == "succeeded" else 0.4,
-                summary=f"{outcome.status}: {outcome.plan.goal[:180]}",
-                metadata={"run_id": str(outcome.run_id), "source": "run"},
-            )
+            if handle is None:
+                raise RuntimeError("no kernel agent")
+            self._kernel.bind_context(handle, user_id=user_id)
+            res = await self._kernel.syscall(handle, SysCall.MEMORY_WRITE, payload)
+            if not res.success:
+                raise RuntimeError(res.error or "memory write refused")
+            await orch.end(stage, "done", "Stored an episodic memory of this run.")
         except Exception as exc:
             log.warning("runtime.remember_failed", error=str(exc)[:200])
+            await orch.end(stage, "failed", f"Could not store the memory: {exc}")
+        finally:
+            if handle is not None:
+                self._kernel.release_agent(handle)
 
     async def run_plan_async(
         self,

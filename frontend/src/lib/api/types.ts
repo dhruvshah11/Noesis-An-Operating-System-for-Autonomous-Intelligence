@@ -133,6 +133,24 @@ export interface RunOutcome {
   readonly workspace?: string;
   readonly files?: string[];
   readonly llm_model?: string | null;
+  /** Which agent did what, in order (absent on runs made before orchestration was recorded). */
+  readonly orchestration?: OrchestrationStage[];
+  readonly judge?: { readonly winner_id?: string | null; readonly summary?: string; readonly mode?: string };
+  readonly supervisor?: { readonly summary?: string; readonly healthy?: boolean; readonly findings?: string[]; readonly slowest?: string | null };
+}
+
+/** One piece of work done by one agent during a run. */
+export interface OrchestrationStage {
+  readonly id: string;
+  readonly agent: string;
+  readonly phase: "context" | "plan" | "work" | "review" | "close";
+  readonly title: string;
+  /** "stage" = orchestration work, "step" = a step of the plan. */
+  readonly kind: "stage" | "step";
+  readonly status: "running" | "done" | "skipped" | "failed";
+  readonly summary: string;
+  readonly duration_ms: number;
+  readonly step_id?: string | null;
 }
 
 export interface RunSummary {
@@ -167,6 +185,8 @@ export interface RunEvent {
   readonly status?: RunStatus;
   readonly error?: string;
   readonly goal?: string;
+  /** Present on agent_started / agent_finished events. */
+  readonly stage?: OrchestrationStage;
 }
 
 export interface RunDetail extends RunSummary {

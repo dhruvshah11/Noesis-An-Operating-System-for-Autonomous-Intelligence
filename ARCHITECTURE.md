@@ -26,6 +26,12 @@ GET /v1/runs/{id}/events  ◄── Server-Sent Events (history replayed on conn
 
 Agents are synchronous (`dict` state in, `dict` state out) and run in worker threads. Every model, tool, retrieval and memory call they make goes back to the API event loop as a kernel syscall (`agents/llm.py`: `KernelLLM`, `KernelToolGateway`, `KernelSyscalls`). Persistence and syscalls therefore run on one event loop; provider HTTP clients stay bound to it.
 
+### Orchestration: the twelve agents in a run
+
+`services/orchestration.py` records a run as an ordered list of *stages*: `{agent, phase, title, status, summary, duration_ms, kind}`, where `kind` is `"step"` for a step of the plan and `"stage"` for orchestration work. Each stage is announced as `agent_started` / `agent_finished` on the run's event stream and the full list is stored on the outcome (`outcome.orchestration`), so a finished run can be drawn the same way as a live one.
+
+`RunManager._run` opens with the Memory agent (recall) and the RAG agent (which documents are relevant; the planner gets their titles, not their text), then the Planner. `AgentSvc.execute` continues: the Orchestrator turns the plan's dependencies into waves and that order is the order the steps run in; each step is a stage; then the Tool agent inventories the workspace, the Executor writes candidate answers (the model's and a digest of the step results), the Judge picks the one consistent with the evidence (`JudgeAgent._judge_against_evidence`: written files, failed steps), the Critic scores it, the Executor issues the verdict, the Memory agent stores the episode through `MEMORY_WRITE`, and the Supervisor reports real tallies. Supporting agents run through `AgentSvc._support` as their own kernel agents with their own capability tables and make no model calls; `_stage_with_model` is used where a model is needed.
+
 ## 2. Kernel (`kernel/`)
 
 - `kernel.py` — `Kernel.syscall(handle, call, payload)` is the single trust boundary. It maps the syscall to a `(CapabilityOp, target)` pair, checks the agent's capability table, dispatches to a handler, and records a span (`syscall`, `agent_id`, `target`, `success`, `denied`, `latency_ms`). Spans are kept in a 10 000-entry ring buffer (`GET /v1/kernel/traces`).

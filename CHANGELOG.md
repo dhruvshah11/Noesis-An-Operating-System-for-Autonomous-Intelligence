@@ -13,6 +13,20 @@ compat; see individual migration notes in the release notes.
 
 ### Added
 
+- **All twelve agents take part in every run.**  Memory recalls and later
+  stores the run, RAG points the planner at relevant documents, the
+  Orchestrator turns the plan into dependency waves that set the execution
+  order, the Tool agent inventories the workspace, the Judge checks the final
+  answer against the evidence (an answer that hides a failed step loses to a
+  digest of the results), and the Supervisor reports real tallies.  These
+  supporting agents make no model calls, so a run costs the same model time.
+- **Orchestration record and events**: `outcome.orchestration`, and
+  `agent_started` / `agent_finished` on the run event stream.
+- **Live orchestration view** in the dashboard (chat and run pages): the
+  orchestrator and eleven agents as a graph that lights up as they work, the
+  five phases, and a list of what each agent did.  Colours were checked
+  against WCAG AA in both themes; state is never shown by colour alone.
+- `fake_ollama.py --delay N` to watch a run unfold without a GPU.
 - **Scoped API keys**: a key can be limited to `documents:read`, `memory:read`,
   `memory:write`, `chat` and/or `runs` (default `api`, full access) and given
   an expiry.  Scopes are enforced on the REST routers, per model on the
@@ -47,6 +61,9 @@ compat; see individual migration notes in the release notes.
 
 ### Changed
 
+- The Supervisor and Orchestrator agents no longer return placeholder numbers:
+  the Supervisor reports on steps that actually ran, and with only a goal
+  reports every task as pending; the Orchestrator dispatches a real plan.
 - README rewritten around what the project does for a user, with screenshots
   and an integrations guide.
 - Milestone notes, checklists and submission documents moved out of the

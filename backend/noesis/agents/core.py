@@ -1770,6 +1770,8 @@ class ToolAgent(Agent):
                         "exit_code": r.exit_code,
                         "stdout_preview": r.stdout[:160],
                         "stderr_preview": r.stderr[:160],
+                        # Full output for callers that act on it (the workspace inventory).
+                        **({"stdout": r.stdout[:20000]} if state.get("capture_output") else {}),
                     }
                 )
                 if r.success:
@@ -1902,9 +1904,69 @@ class JudgeAgent(Agent):
         )
         return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
 
+    @staticmethod
+    def _judge_against_evidence(prompt: str, cands: list[tuple[str, str]], evidence: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+        """Pick the candidate answer that agrees with what the run actually did.
+
+        No model call: each candidate is checked against facts the runtime
+        knows (files written, failed steps), which is exactly where a written
+        summary can go wrong.
+        """
+        files = [str(f) for f in evidence.get("files_written") or []]
+        failed = [str(f) for f in evidence.get("failed_steps") or []]
+        preferred = str(evidence.get("preferred") or "")
+        scored: list[RankedCandidate] = []
+        for cid, text in cands:
+            low = text.lower()
+            strengths: list[str] = []
+            weaknesses: list[str] = []
+            score = 0.5
+            if len(text.strip()) < 40:
+                weaknesses.append("too short to be an answer")
+                score -= 0.4
+            if files:
+                named = [f for f in files if f.lower() in low or f.rsplit("/", 1)[-1].lower() in low]
+                if len(named) == len(files):
+                    strengths.append(f"names all {len(files)} file(s) the run wrote")
+                    score += 0.1
+            if failed:
+                if any(word in low for word in ("fail", "error", "could not", "did not", "unable", "not pass")):
+                    strengths.append("reports the failed step(s)")
+                    score += 0.2
+                else:
+                    weaknesses.append(f"does not mention that {len(failed)} step(s) failed")
+                    score -= 0.4
+            elif not weaknesses:
+                strengths.append("consistent with the step results")
+            if cid == preferred and not weaknesses:
+                strengths.append("written for the reader rather than assembled from step logs")
+                score += 0.1
+            rationale = "; ".join(strengths + weaknesses) or "no distinguishing features"
+            bounded = round(max(0.0, min(1.0, score)), 3)
+            scored.append(RankedCandidate(candidate_id=cid, rank=1, score=bounded, strengths=strengths, weaknesses=weaknesses, rationale=rationale))
+        scored.sort(key=lambda c: (-c.score, c.candidate_id != preferred, c.candidate_id))
+        ranked = [c.model_copy(update={"rank": i}) for i, c in enumerate(scored, start=1)]
+        tie = len(ranked) >= 2 and ranked[0].score == ranked[1].score
+        winner = ranked[0]
+        report = JudgeReport(
+            prompt=prompt,
+            candidates=ranked,
+            winner_id=winner.candidate_id,
+            tie=tie,
+            summary=f"Chose '{winner.candidate_id}' of {len(ranked)} candidate answer(s): {winner.rationale}.",
+            confidence=round(min(0.95, 0.5 + winner.score / 2), 3),
+            mode="evidence",
+        )
+        return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
+
     def run(self, state: dict[str, Any], ctx: AgentRunContext) -> dict[str, Any]:
         prompt = str(state.get("prompt") or state.get("query") or "").strip()
         raw_cands: Any = state.get("candidates") or state.get("answers")
+        evidence = state.get("evidence")
+        if isinstance(evidence, dict) and isinstance(raw_cands, list | tuple) and raw_cands:
+            pairs = [(str(c.get("id") or f"cand_{i}"), str(c.get("text") or "")) for i, c in enumerate(raw_cands) if isinstance(c, dict)]
+            if pairs:
+                return self._judge_against_evidence(prompt, pairs, evidence, state)
         llm = _llm(ctx)
         if llm is not None and isinstance(raw_cands, list | tuple) and raw_cands:
             cands = [
@@ -2356,16 +2418,20 @@ class SupervisorReport(BaseModel):
     status_counts: dict[str, int] = Field(default_factory=dict)
     summary: str
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    # Filled when supervising a real run (``state["step_results"]``).
+    findings: list[str] = Field(default_factory=list)
+    slowest: str | None = None
+    healthy: bool = True
 
 
 class SupervisorAgent(Agent):
-    """SPAWN/KILL surface: builds a plan-tree, mints sub-tokens for fan-out.
+    """Oversees a run: tallies what every agent did and flags what went wrong.
 
-    Does NOT actually run real spawns (that's kernel scheduler privilege).
-    Instead it:
-      1. Validates that the spawner token carries SPAWN_AGENT.
-      2. Computes the task-tree + counts sub-tokens it would mint.
-      3. Returns a deterministic report so the kernel can apply it.
+    Given ``state["step_results"]`` (what each step of a run returned) it
+    reports real counts, the slowest step, model fallbacks and failures, and
+    whether the run was healthy.  Given only a goal it sizes the task tree it
+    would supervise, with every task still pending.  It requires SPAWN_AGENT
+    and refuses to work without it.
     """
 
     name = "supervisor"
@@ -2393,23 +2459,18 @@ class SupervisorAgent(Agent):
                     confidence=0.0,
                 ),
             )
+        results = state.get("step_results")
+        if isinstance(results, list):
+            return self._supervise(state, [r for r in results if isinstance(r, dict)])
         tokens = PlannerAgent._tokenise(goal) if goal else []
         n = max(2, min(8, 2 + len(tokens) // 5))
-        # Build mock status distribution deterministically from token hash
-        h = int(hashlib.md5(goal.encode("utf-8") or b"default").hexdigest()[:8], 16)
-        failed = h % max(1, n // 3)
-        pending = max(0, min(n // 2, (h >> 8) % (n // 2 + 1)))
-        completed = max(0, n - failed - pending)
-        status_counts = {
-            TaskStatus.SUCCESS.name.lower(): completed,
-            TaskStatus.RUNNING.name.lower(): pending,
-            TaskStatus.FAILED.name.lower(): failed,
-        }
+        # Nothing has run yet: every task of the tree is still pending.
+        failed, completed, pending = 0, 0, n
+        status_counts = {TaskStatus.PENDING.name.lower(): pending}
         minted = n  # one sub-token per sub-task
         summary = (
-            f"Supervisor built {n}-task tree for goal {goal[:80]!r}. "
-            f"Would mint {minted} sub-tokens.  Tree snapshot: completed={completed}, running={pending}, failed={failed}. "
-            f"SPA privilege: verified on token={ctx.token.id.hex[:8]}."
+            f"Supervisor sized a {n}-task tree for goal {goal[:80]!r}; all {n} tasks are pending and would each get a sub-token. "
+            f"SPAWN privilege verified on token={ctx.token.id.hex[:8]}."
         )
         return _add_result_status(
             state,
@@ -2426,6 +2487,49 @@ class SupervisorAgent(Agent):
             ),
         )
 
+    @staticmethod
+    def _supervise(state: dict[str, Any], results: list[dict[str, Any]]) -> dict[str, Any]:
+        """Report on steps that actually ran."""
+        names = [str(r.get("status") or "").upper() for r in results]
+        completed = names.count("SUCCESS")
+        failed = names.count("FAILED")
+        waiting = names.count("AWAITING_INPUT")
+        other = len(results) - completed - failed - waiting
+        findings: list[str] = []
+        for r in results:
+            who = f"{r.get('agent_type')} (step {int(r.get('index') or 0) + 1})"
+            status = str(r.get("status") or "").upper()
+            if status == "FAILED":
+                findings.append(f"{who} failed: {str(r.get('error') or r.get('result_preview') or 'no detail')[:160]}")
+            elif status == "AWAITING_INPUT":
+                findings.append(f"{who} could not run: {str(r.get('result_preview') or 'needs input')[:160]}")
+            elif str(r.get("error") or "").startswith("model fallback"):
+                findings.append(f"{who} fell back to heuristics because the model call failed")
+        slowest = max(results, key=lambda r: float(r.get("duration_ms") or 0.0), default=None)
+        slowest_text = f"{slowest.get('agent_type')} ({float(slowest.get('duration_ms') or 0.0) / 1000:.1f} s)" if slowest else None
+        healthy = failed == 0 and waiting == 0
+        spawned = int(state.get("agents_spawned") or len(results))
+        parts = [f"{completed} of {len(results)} step(s) succeeded"]
+        if failed:
+            parts.append(f"{failed} failed")
+        if waiting:
+            parts.append(f"{waiting} could not run")
+        summary = f"Supervised {spawned} agent(s): " + ", ".join(parts) + (f"; slowest was {slowest_text}" if slowest_text else "") + "."
+        report = SupervisorReport(
+            task_count=len(results),
+            completed=completed,
+            failed=failed,
+            pending=waiting + other,
+            minted_subtokens=spawned,
+            status_counts={k.lower(): names.count(k) for k in sorted(set(names)) if k},
+            summary=summary,
+            confidence=0.95 if healthy else 0.6,
+            findings=findings,
+            slowest=slowest_text,
+            healthy=healthy,
+        )
+        return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
+
 
 # ===========================================================================
 # 11. OrchestratorAgent
@@ -2441,15 +2545,19 @@ class OrchestratorReport(BaseModel):
     join_summary: str = ""
     summary: str
     confidence: float = Field(ge=0.0, le=1.0)
+    # Filled when dispatching a real plan (``state["plan"]``): step ids in
+    # execution order, grouped into waves whose steps do not depend on each other.
+    order: list[str] = Field(default_factory=list)
+    waves: list[list[str]] = Field(default_factory=list)
 
 
 class OrchestratorAgent(Agent):
-    """Fan-out → N workers → policy-join.
+    """Turns a plan into a dispatch: who runs, in which order, joined how.
 
-    This is the dispatcher layer the kernel scheduler uses when PlannerAgent
-    marks a step as ``ORCHESTRATOR: fan-out and join``.  It is deterministic
-    and declarative: it does NOT real-run the workers (scheduler's job);
-    it produces the dispatch list + join policy so scheduler can execute.
+    Given ``state["plan"]`` it sorts the steps by their dependencies into
+    waves (steps of one wave do not depend on each other) and returns the
+    execution order the runtime then follows.  Given only a goal or a worker
+    list it proposes a fan-out.  It does not run the workers itself.
     """
 
     name = "orchestrator"
@@ -2457,7 +2565,44 @@ class OrchestratorAgent(Agent):
 
     required_capabilities = (Capability(CapabilityOp.SPAWN_AGENT, "subtask:*"),)
 
+    @staticmethod
+    def _dispatch_plan(state: dict[str, Any], plan: ExecutionPlan) -> dict[str, Any]:
+        """Dependency waves for a real plan (Kahn's algorithm, ties broken by step index)."""
+        steps = sorted(plan.steps, key=lambda st: st.index)
+        known = {st.id for st in steps}
+        remaining = {st.id: {d for d in st.dependencies if d in known} for st in steps}
+        by_id = {st.id: st for st in steps}
+        waves: list[list[PlanStep]] = []
+        while remaining:
+            ready = [by_id[sid] for sid, deps in remaining.items() if not deps]
+            if not ready:
+                report = OrchestratorReport(
+                    fan_out_count=0, join_policy="all", summary="The plan has circular dependencies and cannot be dispatched.", confidence=0.0
+                )
+                return _add_result_status(state, status=TaskStatus.FAILED, report=report)
+            ready.sort(key=lambda st: st.index)
+            waves.append(ready)
+            done = {st.id for st in ready}
+            remaining = {sid: deps - done for sid, deps in remaining.items() if sid not in done}
+        order = [st for wave in waves for st in wave]
+        widest = max((len(w) for w in waves), default=0)
+        route = " → ".join(" + ".join(st.assigned_agent.value for st in wave) for wave in waves)
+        report = OrchestratorReport(
+            fan_out_count=widest,
+            dispatched_to=[st.assigned_agent.value for st in order],
+            join_policy="all",
+            join_summary="Every step must return before the answer is written; a failed step is reported, not hidden.",
+            summary=f"Dispatching {len(order)} step(s) in {len(waves)} wave(s): {route}.",
+            confidence=0.95,
+            order=[str(st.id) for st in order],
+            waves=[[str(st.id) for st in wave] for wave in waves],
+        )
+        return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
+
     def run(self, state: dict[str, Any], ctx: AgentRunContext) -> dict[str, Any]:
+        plan = state.get("plan")
+        if isinstance(plan, ExecutionPlan):
+            return self._dispatch_plan(state, plan)
         workers: list[str] = list(state.get("workers") or [])
         policy = str(state.get("join_policy") or "all").lower()
         if policy not in {"all", "any", "majority"}:

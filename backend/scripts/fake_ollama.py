@@ -20,11 +20,13 @@ import hashlib
 import json
 import math
 import re
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 CHAT_MODEL = "fake-coder"
 EMBED_MODEL = "fake-embed"
+CHAT_DELAY_S = 0.0  # set with --delay
 DIMS = 768
 
 MODULE = '''"""Small arithmetic helpers."""
@@ -187,6 +189,8 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
         if self.path.startswith("/api/chat"):
+            if CHAT_DELAY_S > 0:  # lets a demo show the agents at work
+                time.sleep(CHAT_DELAY_S)
             msgs = body.get("messages") or []
             system = next((m.get("content", "") for m in msgs if m.get("role") == "system"), "")
             prompt = next((m.get("content", "") for m in reversed(msgs) if m.get("role") == "user"), "")
@@ -213,7 +217,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=11434)
+    ap.add_argument("--delay", type=float, default=0.0, help="Seconds to wait before each chat reply (to watch a run unfold).")
     args = ap.parse_args()
+    global CHAT_DELAY_S
+    CHAT_DELAY_S = max(0.0, args.delay)
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"fake_ollama listening on http://{args.host}:{args.port} (models: {CHAT_MODEL}, {EMBED_MODEL})", flush=True)
     server.serve_forever()

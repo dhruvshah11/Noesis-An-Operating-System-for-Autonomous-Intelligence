@@ -25,6 +25,7 @@ from uuid import UUID, uuid4
 
 from noesis.kernel.kernel import set_acting
 from noesis.logging import get_logger
+from noesis.services.orchestration import Orchestration, RunScope
 from noesis.types import ConversationStatus, Message, MessageRole, PageParams
 
 if TYPE_CHECKING:
@@ -221,6 +222,11 @@ class RunManager:
         elif etype == "step_finished":
             record.steps_done += 1
             record.current_step = None
+        elif etype == "agent_started" and (event.get("stage") or {}).get("kind") == "stage":
+            stage = event["stage"]
+            record.current_step = f"{stage.get('agent')}: {stage.get('title')}"
+        elif etype == "agent_finished" and (event.get("stage") or {}).get("kind") == "stage":
+            record.current_step = None
         for q in list(record._listeners):
             q.put_nowait(event)
 
@@ -241,19 +247,6 @@ class RunManager:
         if not turns:
             return None
         return "\n".join(f"{m.role}: {(m.content or '')[:600]}" for m in turns)
-
-    async def _recall(self, record: RunRecord) -> str | None:
-        kernel = getattr(self._agents, "_kernel", None)
-        kb = kernel._services.get("knowledge") if kernel is not None else None
-        if kb is None or not record.user_id:
-            return None
-        try:
-            hits = await kb.search_memory(user_id=record.user_id, query=record.goal, k=3)
-        except Exception:
-            return None
-        if not hits:
-            return None
-        return "Relevant memories:\n" + "\n".join(f"- {str(h.get('summary') or h.get('content'))[:300]}" for h in hits)
 
     async def _set_conversation_status(self, conversation_id: UUID | None, status: ConversationStatus, preview: str | None = None) -> None:
         if conversation_id is None or self._conv_repo is None:
@@ -280,11 +273,24 @@ class RunManager:
                 record.status = "planning"
                 await self._publish(record, {"type": "planning", "run_id": str(record.run_id)})
                 await self._set_conversation_status(record.conversation_id, ConversationStatus.ACTIVE)
+                orch = Orchestration(record.run_id, sink)
+                who: RunScope = {"run_id": record.run_id, "conversation_id": record.conversation_id, "user_id": record.user_id}
                 context = await self._conversation_context(record.conversation_id) or record.context
-                recalled = await self._recall(record)
-                if recalled:
-                    context = f"{context}\n\n{recalled}" if context else recalled
-                report = await self._planner.plan_async(record.goal, seed=seed, conversation_id=record.conversation_id, context=context)
+                # Memory and RAG agents gather context for the planner.
+                for gathered in (
+                    await self._agents.recall_memories(orch, record.goal, **who),
+                    await self._agents.ground_in_documents(orch, record.goal, **who),
+                ):
+                    if gathered:
+                        context = f"{context}\n\n{gathered}" if context else gathered
+                stage = await orch.begin("planner", "plan", "Break the goal into steps")
+                try:
+                    report = await self._planner.plan_async(record.goal, seed=seed, conversation_id=record.conversation_id, context=context)
+                except BaseException:
+                    await orch.end(stage, "failed", "Planning did not finish.")
+                    raise
+                route = " → ".join(st.assigned_agent.value for st in sorted(report.plan.steps, key=lambda st: st.index))
+                await orch.end(stage, "done", f"{len(report.plan.steps)} step(s): {route}.")
                 outcome = await asyncio.wait_for(
                     self._agents.execute(
                         report.plan,
@@ -292,6 +298,7 @@ class RunManager:
                         user_id=record.user_id,
                         run_id=record.run_id,
                         on_event=sink,
+                        orchestration=orch,
                     ),
                     timeout=self._timeout_s,
                 )

@@ -680,7 +680,8 @@ class Kernel:
                     content=str(payload["content"]),
                     memory_type=str(payload.get("memory_type") or "semantic"),
                     importance=float(payload.get("importance") or 0.5),
-                    metadata={"source_agent": ctx.agent_type, "run_id": str(ctx.run_id)},
+                    summary=str(payload["summary"])[:300] if payload.get("summary") else None,
+                    metadata={**dict(payload.get("metadata") or {}), "source_agent": ctx.agent_type, "run_id": str(ctx.run_id)},
                 )
                 return SysCallResult(SysCall.MEMORY_WRITE, success=True, payload={"memory": mem})
             tokens = int(payload.get("tokens", 0))

@@ -11,6 +11,7 @@ import { Card, EmptyState, ErrorBox, Spinner, StatusPill, TextArea } from "@/com
 import { Markdown } from "@/components/common/Markdown";
 import { DashboardShell } from "@/components/layout/DashboardShell";
 import { FileViewer } from "@/components/runs/FileViewer";
+import { OrchestrationPanel } from "@/components/runs/OrchestrationPanel";
 import { RunProgress } from "@/components/runs/RunProgress";
 import { VerdictCard } from "@/components/runs/VerdictCard";
 import { api } from "@/lib/api/client";
@@ -224,7 +225,7 @@ export default function ConversationDetailPage(): JSX.Element {
                   <Bot className="h-4 w-4" aria-hidden />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <RunProgress stream={stream} compact />
+                  <OrchestrationPanel stages={stream.stages} live stacked waitingText={stream.status === "queued" ? "Queued: waiting for the model to be free…" : "Starting the agents…"} />
                 </div>
               </div>
             ) : null}
@@ -262,6 +263,11 @@ export default function ConversationDetailPage(): JSX.Element {
           {runId ? (
             <>
               {!running && stream.outcome ? <VerdictCard outcome={stream.outcome} /> : null}
+              {!running && stream.stages.length ? (
+                <Card title="Agents on this run" actions={<Link href={`/runs/${runId}`} className="text-xs font-medium text-brand-600 dark:text-brand-300">Details</Link>}>
+                  <OrchestrationPanel stages={stream.stages} live={false} compact />
+                </Card>
+              ) : null}
               {!running && stream.steps.length ? (
                 <Card title="Last run" actions={<Link href={`/runs/${runId}`} className="text-xs font-medium text-brand-600 dark:text-brand-300">Details</Link>}>
                   <RunProgress stream={stream} compact />
