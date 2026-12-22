@@ -267,3 +267,13 @@ export interface HealthReport {
   readonly subsystems?: { name: string; ok: boolean; detail?: string; latency_ms?: number }[];
   readonly [key: string]: unknown;
 }
+
+/** A personal API key; `key` (the secret) is present only in the response that creates it. */
+export interface ApiKey {
+  readonly id: string;
+  readonly name: string;
+  readonly prefix: string;
+  readonly created_at: string;
+  readonly last_used_at: string | null;
+  readonly key?: string;
+}

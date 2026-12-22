@@ -1,0 +1,219 @@
+"""Interoperability: drive a live Noesis server with the real client SDKs.
+
+A real uvicorn server and the scripted Ollama-compatible model
+(``scripts/fake_ollama.py``) run in background threads; the official
+``openai`` and ``mcp`` Python clients then talk to Noesis over HTTP exactly as
+a developer's tool would.  This catches wire-format mistakes that tests
+written against our own idea of the protocols cannot.
+"""
+
+from __future__ import annotations
+
+import socket
+import threading
+import time
+from http.server import ThreadingHTTPServer
+from typing import TYPE_CHECKING, Any
+
+import httpx
+import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+pytestmark = pytest.mark.integration
+
+HANDBOOK = (
+    "# Orbital Station Handbook\n\n## Power\nThe station's primary power comes from four solar wings rated at 120 kW combined.\n"
+    "During eclipse the station draws on lithium-titanate batteries for up to 38 minutes.\n"
+)
+PASSWORD = "Str0ng!Passw0rd-xyz"
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+@pytest.fixture(scope="module")
+def live(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]:
+    import uvicorn
+
+    from noesis.config import get_settings
+    from noesis.database import sql as _sql
+    from scripts.fake_ollama import Handler
+
+    tmp = tmp_path_factory.mktemp("live")
+    model_server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=model_server.serve_forever, daemon=True).start()
+
+    env = pytest.MonkeyPatch()
+    for key, value in {
+        "APP_ENV": "development",
+        "SECRET_KEY": "live-test-secret-key-0123456789abcdef",
+        "AUTH_MODE": "required",
+        "DATABASE_URL": f"sqlite+aiosqlite:///{(tmp / 'live.db').as_posix()}",
+        "WORKSPACE_ROOT": str(tmp / "workspace"),
+        "LLM_MODE": "auto",
+        "DEFAULT_PROVIDER": "ollama",
+        "DEFAULT_MODEL": "fake-coder",
+        "EMBEDDING_PROVIDER": "ollama",
+        "EMBEDDING_MODEL": "fake-embed",
+        "OLLAMA_BASE_URL": f"http://127.0.0.1:{model_server.server_address[1]}",
+    }.items():
+        env.setenv(key, value)
+    env.delenv("REDIS_URL", raising=False)
+    env.delenv("QDRANT_URL", raising=False)
+    get_settings.cache_clear()
+    _sql._engine = None
+    _sql._session_factory = None
+
+    from noesis.api.main import create_app
+
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        deadline = time.monotonic() + 30
+        while not server.started:
+            assert thread.is_alive() and time.monotonic() < deadline, "the API server did not start"
+            time.sleep(0.05)
+        with httpx.Client(base_url=base, timeout=30, trust_env=False) as http:
+            token = http.post("/v1/auth/register", json={"email": "dev@example.com", "password": PASSWORD}).json()["access_token"]
+            http.headers["Authorization"] = f"Bearer {token}"
+            assert http.get("/v1/llm/status").json()["data"]["enabled"] is True, "the scripted model should be attached"
+            key = http.post("/v1/auth/api-keys", json={"name": "sdk-tests"}).json()["data"]["key"]
+            uploaded = http.post("/v1/documents/upload", files={"file": ("handbook.md", HANDBOOK.encode(), "text/markdown")})
+            assert uploaded.status_code == 201, uploaded.text
+        yield {"base": base, "key": key}
+    finally:
+        server.should_exit = True
+        thread.join(timeout=15)
+        model_server.shutdown()
+        model_server.server_close()
+        env.undo()
+        get_settings.cache_clear()
+        _sql._engine = None
+        _sql._session_factory = None
+
+
+# ---------------------------------------------------------------------------
+# openai SDK
+# ---------------------------------------------------------------------------
+
+
+def _openai(live: dict[str, str], key: str | None = None) -> Any:
+    from openai import OpenAI
+
+    return OpenAI(base_url=f"{live['base']}/v1", api_key=key or live["key"], max_retries=0, timeout=120)
+
+
+def test_openai_sdk_lists_models(live: dict[str, str]) -> None:
+    assert [m.id for m in _openai(live).models.list()] == ["noesis-chat", "noesis-agent"]
+
+
+def test_openai_sdk_grounded_chat(live: dict[str, str]) -> None:
+    completion = _openai(live).chat.completions.create(
+        model="noesis-chat", messages=[{"role": "user", "content": "How long do the batteries last during eclipse?"}], temperature=0.2
+    )
+    content = completion.choices[0].message.content or ""
+    assert "38 minutes" in content and content.endswith("Sources:\n[1] Orbital Station Handbook")
+    assert completion.choices[0].finish_reason == "stop"
+    assert completion.usage is not None and completion.usage.total_tokens > 0
+    assert completion.model_extra["noesis"]["sources"][0]["document_title"] == "Orbital Station Handbook"
+
+
+def test_openai_sdk_streaming(live: dict[str, str]) -> None:
+    stream = _openai(live).chat.completions.create(
+        model="noesis-chat",
+        messages=[{"role": "user", "content": "How long do the batteries last during eclipse?"}],
+        stream=True,
+        stream_options={"include_usage": True},
+    )
+    parts: list[str] = []
+    usage = None
+    for chunk in stream:
+        if chunk.choices and chunk.choices[0].delta.content:
+            parts.append(chunk.choices[0].delta.content)
+        usage = chunk.usage or usage
+    assert len(parts) > 3, "tokens should arrive incrementally from the model"
+    assert "38 minutes" in "".join(parts) and "".join(parts).endswith("[1] Orbital Station Handbook")
+    assert usage is not None and usage.completion_tokens > 0
+
+
+def test_openai_sdk_agent_writes_and_tests_code(live: dict[str, str]) -> None:
+    completion = _openai(live).chat.completions.create(
+        model="noesis-agent", messages=[{"role": "user", "content": "Write a Python module with add and mean functions and pytest tests"}]
+    )
+    extra = completion.model_extra["noesis"]
+    assert extra["status"] == "succeeded", extra
+    assert {"mathx.py", "tests/test_mathx.py"} <= set(extra["files"])
+    assert "mathx.py" in (completion.choices[0].message.content or "")
+    assert completion.usage is not None and completion.usage.completion_tokens > 0
+
+
+def test_openai_sdk_errors(live: dict[str, str]) -> None:
+    import openai
+
+    with pytest.raises(openai.NotFoundError) as missing:
+        _openai(live).chat.completions.create(model="gpt-4o", messages=[{"role": "user", "content": "hello there"}])
+    assert "noesis-chat" in str(missing.value)
+    with pytest.raises(openai.AuthenticationError):
+        _openai(live, key="nsk_" + "0" * 43).models.list()
+
+
+# ---------------------------------------------------------------------------
+# mcp SDK
+# ---------------------------------------------------------------------------
+
+
+async def test_mcp_sdk_session(live: dict[str, str]) -> None:
+    from mcp import ClientSession
+    from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+
+    async with (
+        create_mcp_http_client(headers={"Authorization": f"Bearer {live['key']}"}) as http,
+        streamable_http_client(f"{live['base']}/mcp", http_client=http) as streams,
+        ClientSession(streams[0], streams[1]) as session,
+    ):
+        init = await session.initialize()
+        assert init.server_info.name == "noesis"
+
+        tools = (await session.list_tools()).tools
+        assert {"search_documents", "ask", "recall_memory", "remember", "run_agent", "get_run"} <= {t.name for t in tools}
+
+        found = await session.call_tool("search_documents", {"query": "how long do the batteries last during eclipse"})
+        assert not found.is_error and "38 minutes" in found.content[0].text
+
+        stored = await session.call_tool("remember", {"content": "The lab Jetson serves Noesis on port 8010."})
+        assert not stored.is_error
+        recalled = await session.call_tool("recall_memory", {"query": "which port does the lab Jetson use"})
+        assert "port 8010" in recalled.content[0].text
+
+        answer = await session.call_tool("ask", {"question": "How long do the batteries last during eclipse?"})
+        assert not answer.is_error and "Orbital Station Handbook" in answer.content[0].text
+
+        bad = await session.call_tool("remember", {"content": "x"})
+        assert bad.is_error
+
+
+async def test_mcp_sdk_rejects_a_bad_key(live: dict[str, str]) -> None:
+    from mcp import ClientSession
+    from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+
+    with pytest.raises(BaseException) as refused:
+        async with (
+            create_mcp_http_client(headers={"Authorization": "Bearer nsk_" + "0" * 43}) as http,
+            streamable_http_client(f"{live['base']}/mcp", http_client=http) as streams,
+            ClientSession(streams[0], streams[1]) as session,
+        ):
+            await session.initialize()
+
+    def flatten(exc: BaseException) -> list[BaseException]:
+        return [leaf for sub in exc.exceptions for leaf in flatten(sub)] if isinstance(exc, BaseExceptionGroup) else [exc]
+
+    # The SDK reports the 401 as a protocol error, not as a transport or timeout failure.
+    assert [type(leaf).__name__ for leaf in flatten(refused.value)] == ["MCPError"], flatten(refused.value)

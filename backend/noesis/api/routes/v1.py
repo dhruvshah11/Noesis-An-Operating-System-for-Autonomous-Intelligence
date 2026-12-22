@@ -17,6 +17,8 @@ from fastapi import APIRouter, Depends
 from noesis.api.auth import current_user
 from noesis.api.routes.health import router as health_router
 from noesis.api.routes.kernel import router as kernel_router
+from noesis.api.routes.openai_compat import router as openai_router
+from noesis.api.routes.v1_keys import router as keys_router
 from noesis.api.routes.v1_m3 import auth_router, observability_router
 from noesis.api.routes.v1_m5 import router as m5_router
 from noesis.api.routes.v1_metrics import router as metrics_router
@@ -32,8 +34,10 @@ router.include_router(health_router)
 router.include_router(auth_router)
 router.include_router(metrics_router)
 router.include_router(observability_router)  # admin check inside the route
+router.include_router(keys_router, dependencies=_authed)
 router.include_router(kernel_router, dependencies=_authed)
 router.include_router(m5_router, dependencies=_authed)
 router.include_router(runs_router, dependencies=_authed)
+router.include_router(openai_router, dependencies=_authed)
 
 __all__ = ["router"]

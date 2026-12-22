@@ -40,7 +40,7 @@ from .model_router import ModelProfile, ModelRouter, ModelSchedulingDecision, Ro
 from .scheduler import Deadline, Priority, Scheduler, TaskHandle, TaskStatus
 
 if TYPE_CHECKING:  # pragma: no cover
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
     from types import TracebackType
 
     from noesis.core.ports import ChatPort, EmbeddingPort
@@ -447,6 +447,54 @@ class Kernel:
         result.span_id = span_id
         self._record_span(result, denied=result.denied, agent_id=handle.agent_id, target=target)
         return result
+
+    async def model_chat_stream(self, handle: AgentHandle, payload: dict[str, Any]) -> AsyncIterator[str]:
+        """Streaming variant of the ``MODEL_CHAT`` syscall.
+
+        Same trust boundary as :meth:`syscall`: the capability table is
+        checked before the model is called, and the call is recorded as one
+        span when the stream ends.  Yields text deltas; raises
+        :class:`PermissionDenied` or :class:`RuntimeError` instead of returning
+        a failed result, because a generator has no result object.
+        """
+        import time
+
+        call = SysCall.MODEL_CHAT
+        started = time.perf_counter()
+        res = SysCallResult(syscall=call, success=False, trace_id=uuid4(), span_id=uuid4())
+        ctx = self._agents.get((handle.agent_id, handle.run_id))
+        port = self._chat_port
+        cap_op, target = self._syscall_to_capability(call, payload)
+        problem: str | None = None
+        if self._state not in {KernelState.RUNNING, KernelState.PAUSED}:
+            problem = f"Kernel state {self._state.value} does not accept syscalls"
+        elif ctx is None:
+            problem = f"Unknown agent handle {handle.agent_id}/{handle.run_id}"
+        elif not any(c.allows(cap_op, target) for c in self._cap_table[(handle.agent_id, handle.run_id)]):
+            denied = PermissionDenied(token_id=ctx.token.id, op=cap_op, target=target, details=f"syscall={call.value} (stream)")
+            res.error, res.denied = str(denied), True
+            self._record_span(res, denied=True, agent_id=handle.agent_id, target=target)
+            raise denied
+        elif port is None:
+            problem = "No ChatPort installed in Kernel"
+        if problem is not None or port is None:
+            res.error = problem
+            self._record_span(res, agent_id=handle.agent_id, target=target)
+            raise RuntimeError(problem)
+        from noesis.types import ChatMessage
+
+        messages = [m if isinstance(m, ChatMessage) else ChatMessage.model_validate(m) for m in payload.get("messages", [])]
+        try:
+            async for delta in port.chat_stream(messages, system_prompt=payload.get("system_prompt"), **_chat_overrides(port, payload)):
+                if delta:
+                    yield delta
+            res.success = True
+        except Exception as exc:
+            res.error = f"{type(exc).__name__}: {exc}"[:500]
+            raise
+        finally:
+            res.latency_ms = round((time.perf_counter() - started) * 1000, 3)
+            self._record_span(res, agent_id=handle.agent_id, target=target)
 
     # ----------------------------------------------------------- IRQ / Event delivery
 

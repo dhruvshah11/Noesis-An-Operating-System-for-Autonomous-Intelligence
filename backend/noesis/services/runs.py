@@ -44,6 +44,9 @@ class RunRecord:
     goal: str
     conversation_id: UUID | None = None
     user_id: str | None = None
+    # Earlier turns supplied by an API client that keeps its own history
+    # (the OpenAI-compatible endpoint); conversations use their stored messages.
+    context: str | None = None
     status: str = "queued"  # queued | planning | running | succeeded | needs_review | failed | cancelled
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -138,8 +141,9 @@ class RunManager:
         conversation_id: UUID | None = None,
         user_id: str | None = None,
         seed: int | None = None,
+        context: str | None = None,
     ) -> RunRecord:
-        record = RunRecord(run_id=uuid4(), goal=goal, conversation_id=conversation_id, user_id=user_id)
+        record = RunRecord(run_id=uuid4(), goal=goal, conversation_id=conversation_id, user_id=user_id, context=context)
         self._records[record.run_id] = record
         while len(self._records) > self.MAX_RECORDS:
             oldest_id, oldest = next(iter(self._records.items()))
@@ -271,7 +275,7 @@ class RunManager:
                 record.status = "planning"
                 await self._publish(record, {"type": "planning", "run_id": str(record.run_id)})
                 await self._set_conversation_status(record.conversation_id, ConversationStatus.ACTIVE)
-                context = await self._conversation_context(record.conversation_id)
+                context = await self._conversation_context(record.conversation_id) or record.context
                 recalled = await self._recall(record)
                 if recalled:
                     context = f"{context}\n\n{recalled}" if context else recalled

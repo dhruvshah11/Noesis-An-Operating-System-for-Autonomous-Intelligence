@@ -34,6 +34,7 @@ from noesis.api.deps import err_envelope
 from noesis.api.routes.bench_results import router as bench_results_router
 from noesis.api.routes.health import router as health_router
 from noesis.api.routes.llm_benchmark import router as llm_benchmark_router
+from noesis.api.routes.mcp_server import router as mcp_router
 from noesis.api.routes.v1 import router as v1_router
 from noesis.api.routes.v1_metrics import router as metrics_router
 from noesis.config import get_settings
@@ -381,6 +382,8 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(llm_benchmark_router)
     app.include_router(bench_results_router)
+    # Model Context Protocol endpoint for assistants and agent frameworks (POST /mcp)
+    app.include_router(mcp_router)
     # Bare /metrics (prometheus scrape convention) — NOT under /v1
     app.include_router(metrics_router, include_in_schema=True)
 

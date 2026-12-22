@@ -2,6 +2,7 @@
 import { requestEnvelope, requestJson } from "@/lib/api/http";
 import type {
   AgentInfo,
+  ApiKey,
   AuthStatus,
   Conversation,
   DocumentInfo,
@@ -29,6 +30,11 @@ export const api = {
   register: (email: string, password: string, full_name?: string) =>
     requestJson<TokenPair>("/v1/auth/register", { ...json({ email, password, full_name: full_name?.trim() ? full_name : null }), noAuth: true, silent: true }),
   me: () => requestJson<Me>("/v1/auth/me", { silent: true }),
+
+  // -- API keys (for the OpenAI-compatible endpoint and the MCP server) ------
+  listApiKeys: () => requestJson<ApiKey[]>("/v1/auth/api-keys"),
+  createApiKey: (name: string) => requestJson<ApiKey>("/v1/auth/api-keys", json({ name })),
+  revokeApiKey: (id: string) => requestJson<{ revoked: boolean }>(`/v1/auth/api-keys/${id}`, { method: "DELETE" }),
 
   // -- conversations / chat -------------------------------------------------
   listConversations: (search?: string) =>

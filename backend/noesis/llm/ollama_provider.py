@@ -154,9 +154,15 @@ class OllamaProvider(BaseProvider):
             "stream": True,
             "options": {"temperature": self.temperature, "num_predict": self.max_tokens},
         }
+        options = override_kwargs.get("options")
+        if isinstance(options, dict):
+            body["options"] = {**body["options"], **options}
         if tools:
             body["tools"] = tools
         async with AsyncClient(timeout=self.timeout) as client, client.stream("POST", f"{self._base_url}/api/chat", json=body) as r:
+            if r.status_code >= 400:
+                detail = (await r.aread()).decode("utf-8", "replace")[:300]
+                raise RuntimeError(f"Ollama returned HTTP {r.status_code}: {detail}")
             async for line in r.aiter_lines():
                 if not line:
                     continue

@@ -112,20 +112,31 @@ async def current_user(request: Request, authorization: str | None = Header(defa
     if s.auth_mode == "disabled":
         user = _to_current(await ensure_local_user(repo))
         request.state.user = user
+        request.state.auth_kind = "session"
         return user
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "missing bearer token", headers={"WWW-Authenticate": "Bearer"})
     token = authorization.split(maxsplit=1)[1].strip()
-    try:
-        subject = jwt_service().decode(token, expected_use="access")
-        user_id = UUID(subject.sub)
-    except (JWTDecodeError, ValueError) as exc:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, f"invalid token: {exc}", headers={"WWW-Authenticate": "Bearer"}) from exc
+    from noesis.services import api_keys
+
+    auth_kind = "session"
+    if api_keys.looks_like_api_key(token):
+        owner = await api_keys.authenticate(token)
+        if owner is None:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or revoked API key", headers={"WWW-Authenticate": "Bearer"})
+        user_id, auth_kind = owner, "api_key"
+    else:
+        try:
+            subject = jwt_service().decode(token, expected_use="access")
+            user_id = UUID(subject.sub)
+        except (JWTDecodeError, ValueError) as exc:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, f"invalid token: {exc}", headers={"WWW-Authenticate": "Bearer"}) from exc
     record = await repo.get(user_id)
     if record is None or not record.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "account not found or disabled", headers={"WWW-Authenticate": "Bearer"})
     user = _to_current(record)
     request.state.user = user
+    request.state.auth_kind = auth_kind
     return user
 
 

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { Card, ErrorBox, PageHeader, Spinner, StatusPill } from "@/components/common";
 import { DashboardShell } from "@/components/layout/DashboardShell";
+import { ApiKeysCard } from "@/components/settings/ApiKeysCard";
 import { api } from "@/lib/api/client";
 import { API_BASE, errorMessage } from "@/lib/api/http";
 import { useAuth } from "@/lib/auth";
@@ -39,7 +40,7 @@ export default function SettingsPage(): JSX.Element {
 
   return (
     <DashboardShell>
-      <PageHeader eyebrow="Settings" title="Settings & system" description="Model connection, account and service health. Server-side configuration lives in environment variables (see the README)." />
+      <PageHeader eyebrow="Settings" title="Settings & system" description="Model connection, account, API keys for your own tools, and service health. Server-side configuration lives in environment variables (see the README)." />
       <div className="grid gap-6 xl:grid-cols-2">
         <Card title={<span className="inline-flex items-center gap-2"><Cpu className="h-4 w-4" /> Language model</span>} actions={user?.is_admin ? (
           <button type="button" className="btn-ghost border border-ink-200 !py-1.5 text-xs dark:border-ink-800" onClick={() => probe.mutate()} disabled={probe.isPending}>
@@ -85,6 +86,8 @@ export default function SettingsPage(): JSX.Element {
             </button>
           ) : null}
         </Card>
+
+        {ready ? <ApiKeysCard authDisabled={status?.auth_mode === "disabled"} /> : null}
 
         <Card title={<span className="inline-flex items-center gap-2"><Database className="h-4 w-4" /> Services</span>}>
           {health.isLoading ? <Spinner /> : checks ? (
