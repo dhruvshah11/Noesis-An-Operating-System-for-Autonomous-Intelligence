@@ -71,13 +71,14 @@ Providers call the HTTP APIs directly with httpx: Ollama, OpenAI-compatible (Ope
 ## 7. API and auth (`api/`)
 
 - `main.py` — app factory and lifespan: DI container → kernel → plugins → database → admin bootstrap → knowledge service → model probe → services → `RunManager`.
-- `auth.py` — `current_user` dependency (JWT `sub` = user UUID), `AUTH_MODE=disabled` local user, admin bootstrap. Resource routers are mounted with `Depends(current_user)`; ownership checks return 404 for other users' data.
+- `auth.py` — `current_user` dependency: a dashboard session (JWT `sub` = user UUID) or a personal API key (`nsk_…`, looked up by SHA-256 in `api_keys`; `services/api_keys.py`), `AUTH_MODE=disabled` local user, admin bootstrap. `request.state.auth_kind` tells the two apart, and key management (`routes/v1_keys.py`) requires a session. Resource routers are mounted with `Depends(current_user)`; ownership checks return 404 for other users' data.
 - Routes: `routes/v1_m5.py` (conversations, agents, plan/execute, documents, memory, UAP), `routes/v1_runs.py` (runs, SSE, files, chat, model status), `routes/v1_m3.py` (auth, observability summary), `routes/kernel.py`, `routes/health.py` (SQL required; Redis/Qdrant optional), `routes/bench_results.py`, `routes/llm_benchmark.py` (capability-token or signed-in user).
 - Responses use the envelope `{ok, data, error, request_id, meta}`.
+- Integrations: `routes/openai_compat.py` (`/v1/models`, `/v1/chat/completions`; OpenAI wire format, no envelope) and `routes/mcp_server.py` (`POST /mcp`, stateless JSON-RPC over Streamable HTTP; refuses browser origins outside `CORS_ORIGINS`). Both work through `services/assistant.py`: each request spawns a short-lived kernel agent bound to the caller with `MODEL_INFERENCE`, `RAG_SEARCH` and `MEMORY_*` capabilities, so retrieval, memory access and model calls (including streamed ones, via `Kernel.model_chat_stream`) are checked and traced like any run. `noesis-agent` and the `run_agent` tool start an ordinary run through `RunManager`.
 
 ## 8. Persistence (`database/`)
 
-SQLAlchemy 2 async; SQLite by default, Postgres-compatible types. Migrations: `alembic/versions/0001`–`0004`. Containers run `python -m noesis.database.migrate` on start, which also adopts databases created by `create_all()` in development. Development startup additionally adds missing nullable columns to old SQLite files.
+SQLAlchemy 2 async; SQLite by default, Postgres-compatible types. Migrations: `alembic/versions/0001`–`0005`. Containers run `python -m noesis.database.migrate` on start, which also adopts databases created by `create_all()` in development. Development startup additionally adds missing nullable columns to old SQLite files.
 
 ## 9. Frontend (`frontend/`)
 

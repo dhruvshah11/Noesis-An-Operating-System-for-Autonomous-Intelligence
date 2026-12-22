@@ -13,6 +13,40 @@ compat; see individual migration notes in the release notes.
 
 ### Added
 
+- **Personal API keys** (`/v1/auth/api-keys`, Settings → API keys & integrations):
+  `nsk_…` keys for programs, stored as SHA-256 hashes, shown once, revocable,
+  scoped to their owner.  A key cannot create or revoke keys.
+- **OpenAI-compatible API**: `GET /v1/models` and `POST /v1/chat/completions`
+  with two models.  `noesis-chat` answers in one model call grounded in the
+  caller's documents and memories, with `[n]` citations and token streaming;
+  `noesis-agent` runs the full pipeline and streams its progress as
+  `reasoning_content`.
+- **MCP server** (`POST /mcp`, Streamable HTTP, stateless): tools
+  `search_documents`, `list_documents`, `ask`, `recall_memory`, `remember`,
+  `run_agent` and `get_run`.  Every call runs as a kernel agent under the
+  caller's identity.
+- **Kernel**: `model_chat_stream`, a capability-checked streaming model call
+  recorded as one trace span.
+- **Interoperability tests** that drive a live server with the official
+  `openai` and `mcp` Python SDKs (dev dependencies only).
+- `examples/` with runnable OpenAI-SDK, MCP and curl programs; `CONTRIBUTING.md`.
+
+### Changed
+
+- README rewritten around what the project does for a user, with screenshots
+  and an integrations guide.
+- Milestone notes, checklists and submission documents moved out of the
+  repository root into `docs/archive/`, `docs/synopsis/` and `docs/thesis/`;
+  helper scripts moved to `scripts/`.
+- Memory recall returns one result per distinct text, so repeated run summaries
+  no longer crowd out other memories.
+
+### Removed
+
+- `.github/FUNDING.yml`, which pointed the Sponsor button at placeholder accounts.
+
+### Added (earlier)
+
 - **Milestone 0 foundation**: `noesis` Python package, strict mypy, ruff
   profile, Pydantic v2 shared types, 5-provider LLM Strategy layer,
   SQLAlchemy 2.0 Async (6 ORM models), typed Qdrant wrapper, Redis TTL
@@ -35,7 +69,7 @@ compat; see individual migration notes in the release notes.
   CODE_OF_CONDUCT.md (Contributor Covenant 2.1), bug/feature YAML issue
   templates, PR template, CODEOWNERS, FUNDING.yml, CITATION.cff,
   Dependabot config, pre-commit hooks.
-- **World-class engineering audit**: 20-dimension `AUDIT.md` covering
+- **World-class engineering audit**: 20-dimension `docs/archive/AUDIT.md` covering
   repository architecture, software architecture, code quality, API design,
   agent architecture, LLM engineering, memory, RAG, database, security,
   performance, frontend, DevOps, testing, documentation, OSS readiness,

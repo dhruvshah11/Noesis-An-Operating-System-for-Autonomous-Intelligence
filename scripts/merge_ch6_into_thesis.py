@@ -12,7 +12,7 @@ from docx.shared import Pt, Inches, RGBColor
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CH6_MD = os.path.join(REPO_ROOT, "docs", "thesis", "Ch06_Evaluation_scaffold.md")
-OUT_DOCX = os.path.join(REPO_ROOT, "NOESIS_thesis_chapters_1_through_8_UPDATED_SKELETON.docx")
+OUT_DOCX = os.path.join(REPO_ROOT, "docs", "thesis", "NOESIS_thesis_chapters_1_through_8_UPDATED_SKELETON.docx")
 
 STUDENT1 = "Dhruv Shah"
 ROLL1 = "500118979"

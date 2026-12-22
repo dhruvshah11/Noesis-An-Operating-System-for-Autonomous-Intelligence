@@ -63,10 +63,10 @@ dist/
 # SUBMISSION DELIVERABLES - EXPLICITLY DO NOT IGNORE
 # These must be committed to the repository.
 # =====================================================
-!NOESIS_major_Synopsis_Report_Final.docx
-!NOESIS_major_Synopsis_Report_Final_UPDATED.docx
-!NOESIS_thesis_chapters_1_through_8_UPDATED_SKELETON.docx
-!NOESIS_synopsis_presentation_final.pptx
+!docs/synopsis/NOESIS_major_Synopsis_Report_Final.docx
+!docs/synopsis/NOESIS_major_Synopsis_Report_Final_UPDATED.docx
+!docs/thesis/NOESIS_thesis_chapters_1_through_8_UPDATED_SKELETON.docx
+!docs/synopsis/NOESIS_synopsis_presentation_final.pptx
 
 # ---- Microsoft Word runtime temp lock files (7-byte ~$ created on open) ----
 ~$*.docx

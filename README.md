@@ -2,41 +2,33 @@
 
 # Noesis
 
-**A multi-agent operating system for autonomous intelligence — plan, research, code and answer from your documents, with every agent action checked by a capability kernel.**
+**A self-hosted agent runtime you can actually inspect: it plans, writes and tests code, and answers from your documents, with every agent action checked by a capability kernel.**
 
-Runs on a laptop, a server, or an **NVIDIA Jetson Orin** with a local model (Ollama), or against a hosted model.
+Use it from the dashboard, from any **OpenAI-compatible client**, or as an **MCP server** inside your editor or assistant.
+Runs on a laptop, a server, or an **NVIDIA Jetson Orin** with a local model. No cloud account needed.
 
 [![Backend CI](https://github.com/dhruvshah11/Noesis-An-Operating-System-for-Autonomous-Intelligence/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/dhruvshah11/Noesis-An-Operating-System-for-Autonomous-Intelligence/actions/workflows/backend-ci.yml)
 [![Frontend CI](https://github.com/dhruvshah11/Noesis-An-Operating-System-for-Autonomous-Intelligence/actions/workflows/frontend-ci.yml/badge.svg)](https://github.com/dhruvshah11/Noesis-An-Operating-System-for-Autonomous-Intelligence/actions/workflows/frontend-ci.yml)
 [![Docker](https://github.com/dhruvshah11/Noesis-An-Operating-System-for-Autonomous-Intelligence/actions/workflows/docker.yml/badge.svg)](https://github.com/dhruvshah11/Noesis-An-Operating-System-for-Autonomous-Intelligence/actions/workflows/docker.yml)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](backend/pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Dhruv Shah (500118979) · Manan Nasa (500123471) · Mentor: Dr. Archana Kumari
-UPES School of Computer Science, Dehradun · AY 2026–2027
+[Quick start](#quick-start-docker) · [Use it from your tools](#use-it-from-your-tools) · [How a run works](#how-a-run-works) · [Architecture](#architecture) · [Jetson Orin](#nvidia-jetson-orin)
+
+<img src="docs/assets/chat.png" alt="A Noesis chat: the goal, the agents' answer, the executor verdict with critic scores, run steps and the files that were written" width="880">
 
 </div>
 
 ---
 
-## What it does
+## Why Noesis
 
-You give Noesis a goal in a chat ("write a module that parses ISO-8601 durations, with tests", "what does my handbook say about power budgets?").
-
-1. **Plan.** The planner agent asks the model to split the goal into 2–6 steps and assigns each to a specialist agent. Relevant long-term memories and the conversation so far are part of the prompt.
-2. **Execute.** Each step runs as its own agent, spawned by the **kernel** with only the capabilities that agent needs. Every model call, tool call, document search and memory lookup is a kernel **syscall**, checked against that capability table and recorded as a trace span. A call outside the table is denied and logged.
-3. **Verify.** The coding agent writes complete files into a sandboxed workspace, runs `pytest` on them in a subprocess, and repairs the code (up to twice) when tests fail. Failing tests are reported as a failed step, not hidden.
-4. **Sign off.** The runtime writes a final answer from the step results, the critic scores it, and the executor issues a verdict (sign off / needs review / reject) against explicit acceptance criteria: no failed steps, no steps that could not run, critic quality, reflection confidence.
-5. **Remember.** The run is stored as an episodic memory; documents you upload are chunked and indexed for the RAG agent, with citations back to the document and passage.
-
-Without a model (`LLM_MODE=off`, or the model is not reachable) the same pipeline runs on deterministic heuristics. Coding steps then say they need a model instead of pretending to write code. This mode also keeps tests and the reproducibility manifest deterministic.
-
-## Screens
-
-| | |
-|---|---|
-| **Chat**: live plan and step progress, the answer, executor verdict with critic scores, workspace files | **Runs**: every step with its report — pytest output, retrieved passages, reflection issues, tool calls |
-| **Documents**: drag-and-drop PDF/DOCX/Markdown/HTML/CSV, hybrid search with citations | **Memory**: typed long-term memories with recall ranked by relevance, importance and recency |
-| **Agents**: the 12-agent roster with each agent's capability set, plus an invoke playground | **Observability**: syscall chart, trace log (denials highlighted), model-router profiles, usage |
+- **Your data stays on your machine.** A local model through [Ollama](https://ollama.com), SQLite for storage, no external service required. Hosted models are an option, not a dependency.
+- **Agents that check their own work.** The coding agent writes complete files into a sandboxed workspace, runs `pytest` on them and repairs failures. A failing test is reported as a failed step, not papered over.
+- **Answers from your documents, with citations.** Upload PDF, DOCX, Markdown, HTML or CSV; retrieval is hybrid (BM25 + embeddings) and every claim points back to a passage.
+- **Nothing happens off the record.** Each agent gets only the capabilities its job needs. Every model call, tool call, search and memory access is a kernel syscall: checked, traced, and visible in the dashboard. Calls outside the capability table are denied and logged.
+- **It plugs into the tools you already use.** An OpenAI-compatible API and an MCP server ship in the box, so scripts, editors and agent frameworks can use your documents, memory and agents with a personal API key.
+- **Small enough to read.** One FastAPI service and one Next.js dashboard. Strict mypy, 400+ backend tests and 100+ frontend tests run in CI on Linux and Windows.
 
 ## Quick start (Docker)
 
@@ -69,7 +61,98 @@ cd deploy/jetson
 ./setup.sh
 ```
 
-The script detects JetPack and memory, picks a model size (3B on Orin Nano 8 GB, 7B on Orin NX 16 GB, 14B on AGX Orin), installs and starts Ollama natively (or in a jetson-containers image with `--container-ollama`), pulls the models and starts Noesis. See [deploy/jetson/README.md](deploy/jetson/README.md).
+The script detects JetPack and memory, picks a model size (3B on Orin Nano 8 GB, 7B on Orin NX 16 GB, 14B on AGX Orin), installs and starts Ollama natively (or in a jetson-containers image with `--container-ollama`), pulls the models and starts Noesis. `./test.sh check` then verifies the installation end to end. See [deploy/jetson/README.md](deploy/jetson/README.md).
+
+## Use it from your tools
+
+Create a key in the dashboard under **Settings → API keys & integrations**. A key acts as you and sees only your documents, memories and runs. It is shown once and stored only as a hash; revoke it any time from the same page.
+
+<p align="center"><img src="docs/assets/integrations.png" alt="The API keys panel in Settings, with copy-paste connection examples" width="820"></p>
+
+The API listens on port 8000 (`http://localhost:8000`). The dashboard forwards to it as well, so `http://<host>:3000/api/backend` works wherever only the dashboard port is reachable.
+
+### OpenAI-compatible API
+
+Point any client that lets you set an OpenAI base URL at `/v1`:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="nsk_...")
+reply = client.chat.completions.create(
+    model="noesis-chat",
+    messages=[{"role": "user", "content": "What does the handbook say about power budgets?"}],
+)
+print(reply.choices[0].message.content)
+```
+
+| Model | What you get | Speed |
+|---|---|---|
+| `noesis-chat` | One call to your model, grounded in passages retrieved from your documents and in your long-term memories. Cites sources as `[1]`, `[2]` and lists them under the answer. Streams token by token. | One model call |
+| `noesis-agent` | The full pipeline: plan, specialist agents, tests for generated code, executor verdict. With `stream=True` the plan and each step arrive as `reasoning_content`, then the answer as `content`. | Several model calls |
+
+Both accept `stream`, `temperature` and `max_tokens`. Responses carry one extra field, `noesis`, with the cited sources (`noesis-chat`) or the run id, verdict and written files (`noesis-agent`). Supported: `GET /v1/models` and `POST /v1/chat/completions`. Not supported: embeddings, tool calling, images.
+
+### MCP server
+
+`POST /mcp` speaks the [Model Context Protocol](https://modelcontextprotocol.io) (Streamable HTTP, protocol versions 2024-11-05 to 2025-06-18), so an MCP-capable assistant can use your Noesis as a private knowledge base and agent runner.
+
+Claude Code:
+
+```bash
+claude mcp add --transport http noesis http://localhost:8000/mcp --header "Authorization: Bearer nsk_..."
+```
+
+Any client that takes a JSON server list:
+
+```json
+{
+  "mcpServers": {
+    "noesis": {
+      "type": "http",
+      "url": "http://localhost:8000/mcp",
+      "headers": { "Authorization": "Bearer nsk_..." }
+    }
+  }
+}
+```
+
+| Tool | Does |
+|---|---|
+| `search_documents` | Hybrid search over your uploaded documents; returns passages with their document titles |
+| `list_documents` | Lists the documents in your knowledge base |
+| `ask` | Answers a question with the local model, grounded in your documents, with citations |
+| `recall_memory` | Retrieves long-term memories relevant to a query |
+| `remember` | Stores a durable fact or preference |
+| `run_agent` | Starts a full multi-agent run and waits for the result (or returns a run id) |
+| `get_run` | Status and result of a run started with `run_agent` |
+
+Tool calls run as kernel agents under your identity, so they pass the same capability checks and show up in the same traces as everything else.
+
+Runnable versions of all of this are in [`examples/`](examples/). The interoperability tests in [`backend/tests/integration/test_client_sdks.py`](backend/tests/integration/test_client_sdks.py) drive a live server with the official `openai` and `mcp` Python SDKs on every CI run; other clients are expected to work but are not tested here.
+
+## How a run works
+
+You give Noesis a goal ("write a module that parses ISO-8601 durations, with tests", "what does my handbook say about power budgets?").
+
+1. **Plan.** The planner agent asks the model to split the goal into 2–6 steps and assigns each to a specialist agent. Relevant long-term memories and the conversation so far are part of the prompt.
+2. **Execute.** Each step runs as its own agent, spawned by the **kernel** with only the capabilities that agent needs. Every model call, tool call, document search and memory lookup is a kernel **syscall**, checked against that capability table and recorded as a trace span. A call outside the table is denied and logged.
+3. **Verify.** The coding agent writes complete files into a sandboxed workspace, runs `pytest` on them in a subprocess, and repairs the code (up to twice) when tests fail. Failing tests are reported as a failed step, not hidden.
+4. **Sign off.** The runtime writes a final answer from the step results, the critic scores it, and the executor issues a verdict (sign off / needs review / reject) against explicit acceptance criteria: no failed steps, no steps that could not run, critic quality, reflection confidence.
+5. **Remember.** The run is stored as an episodic memory; documents you upload are chunked and indexed for the RAG agent, with citations back to the document and passage.
+
+Without a model (`LLM_MODE=off`, or the model is not reachable) the same pipeline runs on deterministic heuristics. Coding steps then say they need a model instead of pretending to write code. This mode also keeps tests and the reproducibility manifest deterministic.
+
+## The dashboard
+
+| | |
+|---|---|
+| <img src="docs/assets/documents.png" alt="Documents page with hybrid search results"> | <img src="docs/assets/observability.png" alt="Observability page with syscall chart and trace log"> |
+| **Documents**: drag-and-drop upload, hybrid search with citations | **Observability**: syscall chart, trace log with denials highlighted, model-router profiles, usage |
+
+Also: **Chat** (live plan and step progress, verdict, workspace files), **Runs** (every step with its report: pytest output, retrieved passages, reflection issues, tool calls), **Memory** (typed long-term memories, recall ranked by relevance, importance and recency), **Agents** (the 12-agent roster with each agent's capability set, plus an invoke playground) and **Settings** (model status, API keys, service health).
+
+The screenshots on this page were taken with the scripted demo model that ships in `backend/scripts/fake_ollama.py` (shown as `fake-coder`), so they can be reproduced without a GPU. The pipeline, the tests it runs and the traces are real; the wording of the answers comes from the script.
 
 ## Local development
 
@@ -103,35 +186,42 @@ Then start the API with `DEFAULT_MODEL=fake-coder EMBEDDING_MODEL=fake-embed`.
 Tests and lint:
 
 ```bash
-cd backend && uv run pytest && uv run ruff check . && uv run ruff format --check .
+cd backend && uv run pytest && uv run ruff check . && uv run ruff format --check . && uv run mypy noesis
 ```
 
 ```bash
 cd frontend && npm run lint && npm run typecheck && npm test && npm run build
 ```
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to propose a change.
+
 ## Architecture
 
 ```
-Browser ── Next.js dashboard ── /api/backend proxy ──► FastAPI (/v1, auth, SSE)
-                                                         │
-                                         RunManager (background runs, event stream)
-                                                         │
-                         PlannerSvc ──► AgentSvc runtime (topological steps, worker threads)
-                                                         │
-                       ┌────────────────── Kernel (capability table, syscalls, trace spans) ──────────┐
-                       │ MODEL_CHAT · TOOL_INVOKE · RAG_SEARCH · MEMORY_SEARCH/WRITE · MODEL_ROUTE    │
-                       └──────┬──────────────┬─────────────────┬─────────────────┬────────────────────┘
-                         Chat model     Workspace tools   Knowledge base     Long-term memory
-                     (Ollama/hosted)   files · pytest ·   (SQL chunks,       (SQL, hybrid
-                                       web_fetch · sandbox BM25 + vectors)    recall)
+ Dashboard (Next.js)      OpenAI SDKs / tools        MCP clients
+        │                        │                        │
+        └── /api/backend ──┬─────┴── /v1 ─────────────────┴── /mcp
+                           ▼
+                 FastAPI (sessions + API keys, SSE)
+                           │
+          RunManager (background runs, event stream)      Assistant (grounded chat, tools)
+                           │                                        │
+          PlannerSvc ──► AgentSvc runtime (topological steps)       │
+                           │                                        │
+        ┌──────────── Kernel (capability table, syscalls, trace spans) ────────────┐
+        │ MODEL_CHAT · TOOL_INVOKE · RAG_SEARCH · MEMORY_SEARCH/WRITE · MODEL_ROUTE │
+        └──────┬──────────────┬─────────────────┬─────────────────┬─────────────────┘
+          Chat model     Workspace tools   Knowledge base     Long-term memory
+      (Ollama/hosted)   files · pytest ·   (SQL chunks,       (SQL, hybrid
+                        web_fetch · sandbox BM25 + vectors)    recall)
 ```
 
 - **Agents** (`backend/noesis/agents/`): planner, research, coding, RAG, memory, tool, reflection, judge, critic, executor, supervisor, orchestrator. Each declares `required_capabilities`; model-backed paths fall back to heuristics on outage.
 - **Kernel** (`backend/noesis/kernel/`): capability table per spawned agent, syscall dispatch, span ring buffer, scheduler, allocator, model router.
-- **Runtime** (`backend/noesis/services/`): `kernel_services.py` (plan execution, synthesis, verdict), `runs.py` (background runs + SSE), `knowledge.py` (documents, chunks, hybrid retrieval, memory), `llm_setup.py` (model probe).
-- **Storage**: SQLite by default (Postgres via `DATABASE_URL`), migrations in `backend/alembic/`. No vector database is required; Qdrant is an optional extra.
-- **Auth**: users in the database; the first account is admin; JWT access + refresh tokens; every resource route is scoped to its owner.
+- **Runtime** (`backend/noesis/services/`): `kernel_services.py` (plan execution, synthesis, verdict), `runs.py` (background runs + SSE), `knowledge.py` (documents, chunks, hybrid retrieval, memory), `assistant.py` (grounded chat and tool sessions for the OpenAI-compatible API and MCP), `llm_setup.py` (model probe).
+- **Integrations** (`backend/noesis/api/routes/`): `openai_compat.py`, `mcp_server.py`, `v1_keys.py`.
+- **Storage**: SQLite by default (Postgres via `DATABASE_URL`), migrations in `backend/alembic/`. No vector database is required; Qdrant and Redis are optional.
+- **Auth**: users in the database; the first account is admin; JWT access + refresh tokens for the dashboard, hashed personal API keys for programs; every resource route is scoped to its owner.
 
 More detail: [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -154,14 +244,18 @@ All settings are environment variables (or `backend/.env`).
 | `WORKSPACE_ROOT` | `./var/workspace` | Per-run / per-conversation code workspaces |
 | `MAX_CONCURRENT_RUNS` | `1` | Runs executed at once (one GPU → keep 1) |
 | `TIMEOUT` | `300` | Seconds per model call |
+| `CORS_ORIGINS` | `http://localhost:3000` | Browser origins allowed to call the API and the MCP endpoint |
 
 ## API
 
-OpenAPI docs at `/docs` when `APP_ENV` is not `production`. Main routes (all under `/v1`, bearer token required except health, auth and `/metrics`):
+OpenAPI docs at `/docs` when `APP_ENV` is not `production`. Routes are under `/v1` unless noted; a bearer token (session token or API key) is required except for health, auth and `/metrics`.
 
 | Area | Routes |
 |---|---|
 | Auth | `GET /auth/status`, `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `GET /auth/me` |
+| API keys | `GET/POST /auth/api-keys`, `DELETE /auth/api-keys/{id}` (dashboard session only: a key cannot manage keys) |
+| OpenAI-compatible | `GET /models`, `POST /chat/completions` |
+| MCP | `POST /mcp` (not under `/v1`) |
 | Chat | `GET/POST /conversations`, `GET/PATCH/DELETE /conversations/{id}`, `POST /conversations/{id}/chat` |
 | Runs | `POST /runs`, `GET /runs`, `GET /runs/{id}`, `GET /runs/{id}/events` (SSE), `POST /runs/{id}/cancel`, `GET /runs/{id}/files[/content]`, `POST /runs/plan`, `POST /runs/execute` |
 | Agents | `GET /agents`, `POST /agents/invoke` |
@@ -169,24 +263,38 @@ OpenAPI docs at `/docs` when `APP_ENV` is not `production`. Main routes (all und
 | Memory | `GET/POST /memory`, `DELETE /memory/{id}`, `POST /memory/query`, `POST /memory/compress` |
 | System | `GET /llm/status`, `POST /llm/probe`, `GET /kernel/state|stats|traces`, `GET /health/readyz`, `GET /metrics` |
 
-## Evaluation status
+## Evaluation
 
-The benchmark harnesses live in `backend/scripts/` (SE-50, HumanEval, MBPP, determinism manifest). Numbers in earlier drafts of the thesis and paper were not produced by these harnesses; those sections are marked **unverified** until they are regenerated from real runs. See [docs/eval/README.md](docs/eval/README.md).
+The benchmark harnesses live in `backend/scripts/` (HumanEval and MBPP graded by the benchmarks' own tests, SE-50, determinism manifest). Only numbers produced by these harnesses are reported; how to run them, what has been measured so far and which older material does not count are documented in [docs/eval/README.md](docs/eval/README.md). The test and coverage evidence behind the project report is in [final_documentation/evidence/](final_documentation/evidence/).
+
+## Known limits
+
+- Run state (progress, verdict) is held in memory: finished conversations and files persist, but a run in flight is lost if the API restarts.
+- One run at a time by default (`MAX_CONCURRENT_RUNS=1`), which is what a single GPU can serve.
+- Small local models make mistakes. The tests the coding agent runs are the check; read the verdict, not just the answer.
+- The OpenAI-compatible API covers chat completions only, and the MCP server exposes tools only (no resources or prompts).
+- `AUTH_MODE=disabled` is for a single trusted machine. Do not expose such an instance to a network.
 
 ## Repository layout
 
 ```
-backend/            FastAPI app, kernel, agents, runtime, knowledge base, migrations, tests
-frontend/           Next.js 14 dashboard (App Router, TanStack Query, Tailwind)
-deploy/jetson/      Jetson Orin compose file + setup script
-docker-compose.yml  Full stack: Ollama + API + dashboard
-docs/               Thesis, paper, evaluation artefacts
-final_documentation/ SRS, report and presentation
+backend/              FastAPI app, kernel, agents, runtime, knowledge base, migrations, tests
+frontend/             Next.js 14 dashboard (App Router, TanStack Query, Tailwind)
+examples/             Runnable OpenAI-SDK, MCP and curl examples
+deploy/jetson/        Jetson Orin compose file, setup and test scripts
+docker-compose.yml    Full stack: Ollama + API + dashboard
+docs/                 Evaluation procedures and results, thesis, paper, archive of earlier notes
+final_documentation/  SRS, project report, presentation and evidence
+scripts/              One-off maintenance scripts
 ```
 
-## Acknowledgements
+## Contributing
 
-Dr. Archana Kumari (mentor, UPES School of Computer Science) for guidance throughout the project, and the UPES SCS faculty for the Major Project track.
+Bug reports, questions and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [security policy](.github/SECURITY.md). If Noesis is useful to you, a star helps other people find it.
+
+## Authors and acknowledgements
+
+Dhruv Shah (500118979) and Manan Nasa (500123471), UPES School of Computer Science, Dehradun, AY 2026–2027. Built as a Major Project under the guidance of Dr. Archana Kumari (mentor), with thanks to the UPES SCS faculty. To cite the project, see [CITATION.cff](CITATION.cff).
 
 ## License
 

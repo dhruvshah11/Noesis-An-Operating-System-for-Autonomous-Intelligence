@@ -6,8 +6,8 @@ from docx.oxml import OxmlElement
 from docx.shared import Pt
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC_DOCX = os.path.join(REPO_ROOT, "NOESIS_major_Synopsis_Report_Final.docx")
-DST_DOCX = os.path.join(REPO_ROOT, "NOESIS_major_Synopsis_Report_Final_UPDATED.docx")
+SRC_DOCX = os.path.join(REPO_ROOT, "docs", "synopsis", "NOESIS_major_Synopsis_Report_Final.docx")
+DST_DOCX = os.path.join(REPO_ROOT, "docs", "synopsis", "NOESIS_major_Synopsis_Report_Final_UPDATED.docx")
 DUMP_TXT = os.path.join(REPO_ROOT, "docs", "eval", "_synopsis_docx_UPDATED_dump.txt")
 
 
