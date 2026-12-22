@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -114,6 +115,21 @@ class SysCallResult:
     denied: bool = False
 
 
+# Who the current task is working for.  Agents spawned while it is set inherit
+# it, so every syscall of a run is attributed in the audit log without passing
+# the caller through each layer of the runtime.
+_acting: ContextVar[dict[str, str] | None] = ContextVar("noesis_acting", default=None)
+
+
+def set_acting(*, user_id: str | None, actor: str | None) -> None:
+    """Attribute agents spawned by the current task to ``user_id`` acting through ``actor``.
+
+    ``actor`` is ``"session"`` or ``"api_key:<prefix>"``.  Call it inside the
+    task that does the work: the setting is local to that task.
+    """
+    _acting.set({k: v for k, v in (("user_id", user_id), ("actor", actor)) if v})
+
+
 @dataclass(slots=True)
 class AgentContext:
     """Per-agent run-context stored inside the kernel (in the capability table).
@@ -204,6 +220,7 @@ class Kernel:
         self._embedding_port = embedding_port
         self._tool_dispatch: dict[str, Callable[..., Awaitable[Any]]] = {}
         self._span_records: list[dict[str, Any]] = []
+        self._audit_sink: Callable[[dict[str, Any]], None] | None = None
         self._lock = asyncio.Lock()
         self._started_at: datetime | None = None
         # Hooks for syscall handlers (populated via plugins / kernel boot).
@@ -307,6 +324,7 @@ class Kernel:
             crash_backoff_s=crash_backoff_s,
             irq_handler=irq_handler,
         )
+        ctx.state.update(_acting.get() or {})
         self._agents[(agent_id, run_id)] = ctx
         self._tokens[token.id] = (agent_id, run_id)
         self._cap_table[(agent_id, run_id)] = list(capabilities)
@@ -316,8 +334,8 @@ class Kernel:
         log.info("kernel.agent_spawned", agent_id=agent_id, agent_type=agent_type, run_id=str(run_id))
         return AgentHandle(agent_id=agent_id, run_id=run_id)
 
-    def bind_context(self, handle: AgentHandle, *, tools: Any = None, user_id: str | None = None) -> None:
-        """Attach the per-run tool registry and the acting user to an agent."""
+    def bind_context(self, handle: AgentHandle, *, tools: Any = None, user_id: str | None = None, actor: str | None = None) -> None:
+        """Attach the per-run tool registry, the acting user and how they authenticated to an agent."""
         ctx = self._agents.get((handle.agent_id, handle.run_id))
         if ctx is None:
             return
@@ -325,6 +343,8 @@ class Kernel:
             ctx.state["tool_registry"] = tools
         if user_id is not None:
             ctx.state["user_id"] = user_id
+        if actor is not None:
+            ctx.state["actor"] = actor
 
     def bind_tools(self, handle: AgentHandle, registry: Any) -> None:
         """Attach the tool registry that ``TOOL_INVOKE`` resolves for this agent.
@@ -393,7 +413,7 @@ class Kernel:
                 trace_id=trace_id,
                 span_id=span_id,
             )
-            self._record_span(res)
+            self._record_span(res, handle=handle)
             return res
 
         # Capability check.
@@ -416,7 +436,7 @@ class Kernel:
                 span_id=span_id,
                 denied=True,
             )
-            self._record_span(res, denied=True, agent_id=handle.agent_id, target=target)
+            self._record_span(res, denied=True, handle=handle, target=target)
             return res
 
         # Dispatch to the registered handler.
@@ -445,7 +465,7 @@ class Kernel:
         result.latency_ms = round(latency_ms, 3)
         result.trace_id = trace_id
         result.span_id = span_id
-        self._record_span(result, denied=result.denied, agent_id=handle.agent_id, target=target)
+        self._record_span(result, denied=result.denied, handle=handle, target=target)
         return result
 
     async def model_chat_stream(self, handle: AgentHandle, payload: dict[str, Any]) -> AsyncIterator[str]:
@@ -473,13 +493,13 @@ class Kernel:
         elif not any(c.allows(cap_op, target) for c in self._cap_table[(handle.agent_id, handle.run_id)]):
             denied = PermissionDenied(token_id=ctx.token.id, op=cap_op, target=target, details=f"syscall={call.value} (stream)")
             res.error, res.denied = str(denied), True
-            self._record_span(res, denied=True, agent_id=handle.agent_id, target=target)
+            self._record_span(res, denied=True, handle=handle, target=target)
             raise denied
         elif port is None:
             problem = "No ChatPort installed in Kernel"
         if problem is not None or port is None:
             res.error = problem
-            self._record_span(res, agent_id=handle.agent_id, target=target)
+            self._record_span(res, handle=handle, target=target)
             raise RuntimeError(problem)
         from noesis.types import ChatMessage
 
@@ -494,7 +514,7 @@ class Kernel:
             raise
         finally:
             res.latency_ms = round((time.perf_counter() - started) * 1000, 3)
-            self._record_span(res, agent_id=handle.agent_id, target=target)
+            self._record_span(res, handle=handle, target=target)
 
     # ----------------------------------------------------------- IRQ / Event delivery
 
@@ -912,28 +932,44 @@ class Kernel:
         for p in well_known:
             self.register_model_profile(p)
 
+    def set_audit_sink(self, sink: Callable[[dict[str, Any]], None] | None) -> None:
+        """Send every syscall span, with the acting user, to a durable log.
+
+        The in-memory buffer below is for live dashboards and is lost on
+        restart; the sink is what makes agent actions permanently accountable.
+        """
+        self._audit_sink = sink
+
     def _record_span(
         self,
         result: SysCallResult,
         *,
         denied: bool = False,
-        agent_id: str | None = None,
+        handle: AgentHandle | None = None,
         target: str | None = None,
     ) -> None:
-        self._span_records.append(
-            {
-                "trace_id": str(result.trace_id),
-                "span_id": str(result.span_id),
-                "syscall": result.syscall.value,
-                "agent_id": agent_id,
-                "target": target,
-                "success": result.success and not denied,
-                "denied": denied,
-                "latency_ms": result.latency_ms,
-                "error": result.error,
-                "ts": datetime.now(UTC).isoformat(),
-            }
-        )
+        span: dict[str, Any] = {
+            "trace_id": str(result.trace_id),
+            "span_id": str(result.span_id),
+            "syscall": result.syscall.value,
+            "agent_id": handle.agent_id if handle is not None else None,
+            "target": target,
+            "success": result.success and not denied,
+            "denied": denied,
+            "latency_ms": result.latency_ms,
+            "error": result.error,
+            "ts": datetime.now(UTC).isoformat(),
+        }
+        self._span_records.append(span)
+        if self._audit_sink is not None:
+            ctx = self._agents.get((handle.agent_id, handle.run_id)) if handle is not None else None
+            state = ctx.state if ctx is not None else {}
+            try:
+                self._audit_sink(
+                    {**span, "user_id": state.get("user_id"), "actor": state.get("actor"), "agent_type": ctx.agent_type if ctx else None}
+                )
+            except Exception as exc:  # the audit sink must never break a syscall
+                log.warning("kernel.audit_sink_failed", error=f"{type(exc).__name__}: {exc}"[:200])
         # Trim buffer to last 10k spans so memory doesn't grow unbounded.
         if len(self._span_records) > 10_000:
             self._span_records = self._span_records[-10_000:]

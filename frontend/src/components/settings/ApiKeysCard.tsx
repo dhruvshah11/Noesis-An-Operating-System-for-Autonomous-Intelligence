@@ -2,16 +2,25 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, KeyRound, Plus, Trash2 } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
-import { Card, ErrorBox, Spinner, TextInput } from "@/components/common";
+import { Card, ErrorBox, Select, Spinner, TextInput } from "@/components/common";
 import { api } from "@/lib/api/client";
 import { API_BASE, errorMessage } from "@/lib/api/http";
-import type { ApiKey } from "@/lib/api/types";
+import type { ApiKey, ScopeInfo } from "@/lib/api/types";
 import { cn } from "@/lib/format";
 
 const PLACEHOLDER_KEY = "nsk_your_key_here";
+
+const FULL_ACCESS = "api";
+const EXPIRY_OPTIONS: readonly { readonly days: number; readonly label: string }[] = [
+  { days: 0, label: "Never expires" },
+  { days: 30, label: "Expires in 30 days" },
+  { days: 90, label: "Expires in 90 days" },
+  { days: 365, label: "Expires in 1 year" },
+];
 
 type SnippetId = "python" | "curl" | "mcp" | "claude-code";
 
@@ -84,17 +93,25 @@ function when(iso: string | null): string {
   return iso ? new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "never";
 }
 
+/** "Full access", or the scopes a limited key has. */
+export function scopeSummary(scopes: readonly string[]): string {
+  return scopes.includes(FULL_ACCESS) || scopes.length === 0 ? "Full access" : scopes.join(", ");
+}
+
 export function ApiKeysCard({ authDisabled = false }: { readonly authDisabled?: boolean }): JSX.Element {
   const qc = useQueryClient();
   const keys = useQuery({ queryKey: ["api-keys"], queryFn: api.listApiKeys });
   const [name, setName] = useState("");
+  const [limited, setLimited] = useState(false);
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set(["documents:read", "memory:read", "chat"]));
+  const [expiryDays, setExpiryDays] = useState(0);
   const [fresh, setFresh] = useState<ApiKey | null>(null);
   const [tab, setTab] = useState<SnippetId>("python");
   const [origin, setOrigin] = useState("http://localhost:3000");
   useEffect(() => setOrigin(window.location.origin), []);
 
   const create = useMutation({
-    mutationFn: (keyName: string) => api.createApiKey(keyName),
+    mutationFn: (keyName: string) => api.createApiKey(keyName, limited ? [...picked] : null, expiryDays || null),
     onSuccess: (created) => {
       setFresh(created);
       setName("");
@@ -112,6 +129,14 @@ export function ApiKeysCard({ authDisabled = false }: { readonly authDisabled?: 
     onError: (err) => toast.error("Could not revoke the key", { description: errorMessage(err) }),
   });
 
+  const limitedScopes: readonly ScopeInfo[] = (keys.data?.scopes ?? []).filter((sc) => sc.name !== FULL_ACCESS);
+  const canCreate = Boolean(name.trim()) && (!limited || picked.size > 0) && !create.isPending;
+  const toggle = (scope: string): void => {
+    const next = new Set(picked);
+    if (next.has(scope)) next.delete(scope);
+    else next.add(scope);
+    setPicked(next);
+  };
   const base = publicApiBase(origin);
   const code = snippet(tab, base, fresh?.key ?? PLACEHOLDER_KEY);
 
@@ -119,7 +144,9 @@ export function ApiKeysCard({ authDisabled = false }: { readonly authDisabled?: 
     <Card className="xl:col-span-2" title={<span className="inline-flex items-center gap-2"><KeyRound className="h-4 w-4" /> API keys & integrations</span>}>
       <p className="text-sm text-ink-600 dark:text-ink-300">
         Use this Noesis from your own tools. It speaks the OpenAI chat API and the Model Context Protocol, so editors, scripts and agent
-        frameworks can query your documents, use your memory and start runs. A key acts as you and sees only your data.
+        frameworks can query your documents, use your memory and start runs. A key acts as you, sees only your data, and can be limited
+        to what a tool needs. Everything a key does is recorded in the{" "}
+        <Link href="/audit" className="font-medium text-brand-600 hover:underline dark:text-brand-400">audit log</Link>.
       </p>
       {authDisabled ? (
         <p className="mt-3 rounded-xl bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
@@ -130,16 +157,51 @@ export function ApiKeysCard({ authDisabled = false }: { readonly authDisabled?: 
       <div className="mt-5 grid gap-6 lg:grid-cols-2">
         <div>
           <form
-            className="flex gap-2"
+            className="space-y-3"
             onSubmit={(e) => {
               e.preventDefault();
-              if (name.trim()) create.mutate(name.trim());
+              if (canCreate) create.mutate(name.trim());
             }}
           >
-            <TextInput aria-label="Key name" placeholder="Name, e.g. laptop or ci" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
-            <button type="submit" className="btn-primary shrink-0" disabled={!name.trim() || create.isPending}>
-              <Plus className="h-4 w-4" aria-hidden /> Create key
-            </button>
+            <div className="flex gap-2">
+              <TextInput aria-label="Key name" placeholder="Name, e.g. laptop or ci" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
+              <button type="submit" className="btn-primary shrink-0" disabled={!canCreate}>
+                <Plus className="h-4 w-4" aria-hidden /> Create key
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+              <fieldset className="flex items-center gap-4">
+                <legend className="sr-only">Access</legend>
+                <label className="inline-flex items-center gap-2">
+                  <input type="radio" name="key-access" checked={!limited} onChange={() => setLimited(false)} /> Full access
+                </label>
+                <label className="inline-flex items-center gap-2">
+                  <input type="radio" name="key-access" checked={limited} onChange={() => setLimited(true)} /> Limited
+                </label>
+              </fieldset>
+              <Select aria-label="Key expiry" className="!w-auto !py-1.5 text-xs" value={expiryDays} onChange={(e) => setExpiryDays(Number(e.target.value))}>
+                {EXPIRY_OPTIONS.map((o) => <option key={o.days} value={o.days}>{o.label}</option>)}
+              </Select>
+            </div>
+            {limited ? (
+              <fieldset className="rounded-xl border border-ink-200 p-3 dark:border-ink-800">
+                <legend className="px-1 text-xs font-semibold text-ink-600 dark:text-ink-300">This key may</legend>
+                <ul className="space-y-1.5">
+                  {limitedScopes.map((sc) => (
+                    <li key={sc.name}>
+                      <label className="flex items-start gap-2 text-sm">
+                        <input type="checkbox" className="mt-1" checked={picked.has(sc.name)} onChange={() => toggle(sc.name)} />
+                        <span>
+                          {sc.description} <code className="ml-1 font-mono text-[11px] text-ink-500">{sc.name}</code>
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+                {picked.size === 0 ? <p className="mt-2 text-xs text-rose-600 dark:text-rose-400">Choose at least one permission.</p> : null}
+                <p className="mt-2 text-xs text-ink-500">A limited key works with the OpenAI-compatible API and the MCP server, not with the rest of the REST API.</p>
+              </fieldset>
+            ) : null}
           </form>
 
           {fresh?.key ? (
@@ -155,15 +217,17 @@ export function ApiKeysCard({ authDisabled = false }: { readonly authDisabled?: 
           ) : null}
 
           <div className="mt-4">
-            {keys.isLoading ? <Spinner /> : keys.isError ? <ErrorBox error={keys.error} onRetry={() => void keys.refetch()} /> : keys.data?.length ? (
+            {keys.isLoading ? <Spinner /> : keys.isError ? <ErrorBox error={keys.error} onRetry={() => void keys.refetch()} /> : keys.data?.keys.length ? (
               <ul className="divide-y divide-ink-100 dark:divide-ink-900">
-                {keys.data.map((k) => (
+                {keys.data.keys.map((k) => (
                   <li key={k.id} className="flex items-center gap-3 py-2.5">
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium">{k.name}</p>
                       <p className="text-xs text-ink-500">
                         <code className="font-mono">{k.prefix}…</code> · created {when(k.created_at)} · last used {when(k.last_used_at)}
+                        {k.expires_at ? ` · expires ${when(k.expires_at)}` : ""}
                       </p>
+                      <p className="mt-0.5 text-xs text-ink-600 dark:text-ink-300">{scopeSummary(k.scopes)}</p>
                     </div>
                     <button
                       type="button"

@@ -10,6 +10,7 @@ import {
   MessageSquare,
   ScrollText,
   Settings2,
+  ShieldCheck,
   Sparkles,
   Workflow,
 } from "lucide-react";
@@ -37,6 +38,7 @@ export const NAV: readonly NavItem[] = [
   { href: "/documents", label: "Documents", Icon: FileSearch },
   { href: "/memory", label: "Memory", Icon: BrainCircuit },
   { href: "/metrics", label: "Observability", Icon: Sparkles },
+  { href: "/audit", label: "Audit log", Icon: ShieldCheck },
   { href: "/benchmarks", label: "Benchmarks", Icon: BarChart3 },
   { href: "/settings", label: "Settings", Icon: Settings2 },
 ] as const;

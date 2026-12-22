@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
+from noesis.kernel.kernel import set_acting
 from noesis.logging import get_logger
 from noesis.types import ConversationStatus, Message, MessageRole, PageParams
 
@@ -44,6 +45,8 @@ class RunRecord:
     goal: str
     conversation_id: UUID | None = None
     user_id: str | None = None
+    # How the caller authenticated: "session" or "api_key:<prefix>" (for the audit log).
+    actor: str = "session"
     # Earlier turns supplied by an API client that keeps its own history
     # (the OpenAI-compatible endpoint); conversations use their stored messages.
     context: str | None = None
@@ -142,8 +145,9 @@ class RunManager:
         user_id: str | None = None,
         seed: int | None = None,
         context: str | None = None,
+        actor: str = "session",
     ) -> RunRecord:
-        record = RunRecord(run_id=uuid4(), goal=goal, conversation_id=conversation_id, user_id=user_id, context=context)
+        record = RunRecord(run_id=uuid4(), goal=goal, conversation_id=conversation_id, user_id=user_id, context=context, actor=actor)
         self._records[record.run_id] = record
         while len(self._records) > self.MAX_RECORDS:
             oldest_id, oldest = next(iter(self._records.items()))
@@ -270,6 +274,7 @@ class RunManager:
         async def sink(event: dict[str, Any]) -> None:
             await self._publish(record, event)
 
+        set_acting(user_id=record.user_id, actor=record.actor)
         try:
             async with self._sem:
                 record.status = "planning"

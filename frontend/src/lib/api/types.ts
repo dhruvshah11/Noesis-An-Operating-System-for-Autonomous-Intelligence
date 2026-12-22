@@ -275,5 +275,50 @@ export interface ApiKey {
   readonly prefix: string;
   readonly created_at: string;
   readonly last_used_at: string | null;
+  /** What the key may do; ["api"] is full access. */
+  readonly scopes: readonly string[];
+  readonly expires_at: string | null;
   readonly key?: string;
+}
+
+export interface ScopeInfo {
+  readonly name: string;
+  readonly description: string;
+}
+
+/** One line of the permanent, hash-chained audit log. */
+export interface AuditEntry {
+  readonly seq: number;
+  readonly ts: string;
+  readonly user_id: string | null;
+  /** "session", "api_key:<prefix>" or "system". */
+  readonly actor: string;
+  readonly kind: string;
+  readonly agent_id: string | null;
+  readonly action: string;
+  readonly target: string | null;
+  readonly outcome: "ok" | "denied" | "error";
+  readonly latency_ms: number | null;
+  readonly detail: string | null;
+  readonly trace_id: string | null;
+  readonly prev_hash: string;
+  readonly hash: string;
+}
+
+export interface AuditSummary {
+  readonly total: number;
+  readonly ok: number;
+  readonly denied: number;
+  readonly error: number;
+}
+
+export interface AuditVerification {
+  readonly ok: boolean;
+  readonly entries_checked: number;
+  readonly first_seq: number | null;
+  readonly last_seq: number | null;
+  readonly head_hash: string | null;
+  readonly broken_at: number | null;
+  readonly reason: string | null;
+  readonly verified_at: string;
 }

@@ -23,9 +23,12 @@ from fastapi import Header, HTTPException, Request, status
 from noesis.config import get_settings
 from noesis.logging import get_logger
 from noesis.security import JWTDecodeError, JWTService, PasswordHasher
+from noesis.services import api_keys, audit
 from noesis.types import User
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from noesis.core.ports import UserRepositoryPort
 
 log = get_logger(__name__)
@@ -113,18 +116,18 @@ async def current_user(request: Request, authorization: str | None = Header(defa
         user = _to_current(await ensure_local_user(repo))
         request.state.user = user
         request.state.auth_kind = "session"
+        request.state.scopes = api_keys.ALL_SCOPES
+        request.state.actor = "session"
         return user
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "missing bearer token", headers={"WWW-Authenticate": "Bearer"})
     token = authorization.split(maxsplit=1)[1].strip()
-    from noesis.services import api_keys
-
-    auth_kind = "session"
+    auth_kind, scopes, actor = "session", api_keys.ALL_SCOPES, "session"
     if api_keys.looks_like_api_key(token):
-        owner = await api_keys.authenticate(token)
-        if owner is None:
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or revoked API key", headers={"WWW-Authenticate": "Bearer"})
-        user_id, auth_kind = owner, "api_key"
+        identity = await api_keys.authenticate(token)
+        if identity is None:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid, expired or revoked API key", headers={"WWW-Authenticate": "Bearer"})
+        user_id, auth_kind, scopes, actor = identity.user_id, "api_key", identity.scopes, f"api_key:{identity.prefix}"
     else:
         try:
             subject = jwt_service().decode(token, expected_use="access")
@@ -137,7 +140,44 @@ async def current_user(request: Request, authorization: str | None = Header(defa
     user = _to_current(record)
     request.state.user = user
     request.state.auth_kind = auth_kind
+    request.state.scopes = scopes
+    request.state.actor = actor
     return user
+
+
+def request_scopes(request: Request) -> frozenset[str]:
+    """Scopes of the authenticated caller (a dashboard session has all of them)."""
+    scopes = getattr(request.state, "scopes", None)
+    return scopes if isinstance(scopes, frozenset) else api_keys.ALL_SCOPES
+
+
+def request_actor(request: Request) -> str:
+    """``"session"`` or ``"api_key:<prefix>"`` for the audit log."""
+    return str(getattr(request.state, "actor", "session"))
+
+
+def missing_scope_message(needed: tuple[str, ...]) -> str:
+    wanted = " or ".join(f"'{s}'" for s in needed)
+    return f"this API key does not have the {wanted} scope; create a key with it in Settings"
+
+
+def require_scope(*any_of: str) -> Callable[[Request], Awaitable[None]]:
+    """Dependency: the caller holds at least one of ``any_of`` (use after ``current_user``)."""
+
+    async def check(request: Request) -> None:
+        if request_scopes(request).isdisjoint(any_of):
+            await audit.record_event(
+                kind="scope.denied",
+                user_id=str(get_user(request).id),
+                actor=request_actor(request),
+                action=request.method,
+                target=request.url.path,
+                outcome="denied",
+                detail=f"needs {' or '.join(any_of)}",
+            )
+            raise HTTPException(status.HTTP_403_FORBIDDEN, missing_scope_message(any_of))
+
+    return check
 
 
 async def admin_user(request: Request, authorization: str | None = Header(default=None)) -> CurrentUser:

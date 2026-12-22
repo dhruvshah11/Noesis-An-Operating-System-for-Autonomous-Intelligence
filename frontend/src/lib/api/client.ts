@@ -1,8 +1,11 @@
 /** Typed client for every backend route the dashboard uses. */
-import { requestEnvelope, requestJson } from "@/lib/api/http";
+import { apiUrl, getAccessToken, HttpError, requestEnvelope, requestJson } from "@/lib/api/http";
 import type {
   AgentInfo,
   ApiKey,
+  AuditEntry,
+  AuditSummary,
+  AuditVerification,
   AuthStatus,
   Conversation,
   DocumentInfo,
@@ -15,6 +18,7 @@ import type {
   RunDetail,
   RunOutcome,
   RunSummary,
+  ScopeInfo,
   SearchHit,
   Span,
   TokenPair,
@@ -32,9 +36,33 @@ export const api = {
   me: () => requestJson<Me>("/v1/auth/me", { silent: true }),
 
   // -- API keys (for the OpenAI-compatible endpoint and the MCP server) ------
-  listApiKeys: () => requestJson<ApiKey[]>("/v1/auth/api-keys"),
-  createApiKey: (name: string) => requestJson<ApiKey>("/v1/auth/api-keys", json({ name })),
+  listApiKeys: async (): Promise<{ keys: ApiKey[]; scopes: ScopeInfo[] }> => {
+    const env = await requestEnvelope<ApiKey[]>("/v1/auth/api-keys");
+    return { keys: env.data ?? [], scopes: (env.meta?.scopes as ScopeInfo[] | undefined) ?? [] };
+  },
+  /** `scopes` null = full access; `expiresInDays` null = never expires. */
+  createApiKey: (name: string, scopes: string[] | null = null, expiresInDays: number | null = null) =>
+    requestJson<ApiKey>("/v1/auth/api-keys", json({ name, scopes, expires_in_days: expiresInDays })),
   revokeApiKey: (id: string) => requestJson<{ revoked: boolean }>(`/v1/auth/api-keys/${id}`, { method: "DELETE" }),
+
+  // -- audit log --------------------------------------------------------------
+  listAudit: async (opts: { everyone?: boolean; outcome?: string | undefined; beforeSeq?: number; limit?: number } = {}) => {
+    const q = new URLSearchParams({ limit: String(opts.limit ?? 100) });
+    if (opts.everyone) q.set("all", "true");
+    if (opts.outcome) q.set("outcome", opts.outcome);
+    if (opts.beforeSeq) q.set("before_seq", String(opts.beforeSeq));
+    const env = await requestEnvelope<AuditEntry[]>(`/v1/audit?${q.toString()}`);
+    const meta = env.meta as { summary?: AuditSummary; next_before_seq?: number | null } | undefined;
+    return { entries: env.data ?? [], summary: meta?.summary ?? { total: 0, ok: 0, denied: 0, error: 0 }, nextBeforeSeq: meta?.next_before_seq ?? null };
+  },
+  verifyAudit: () => requestJson<AuditVerification>("/v1/audit/verify"),
+  /** The log as JSON Lines (a file download needs the bearer token, so it cannot be a plain link). */
+  exportAudit: async (everyone = false): Promise<Blob> => {
+    const token = getAccessToken();
+    const res = await fetch(apiUrl(`/v1/audit/export${everyone ? "?all=true" : ""}`), { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) throw new HttpError(res.status, null, `Export failed (HTTP ${res.status})`);
+    return res.blob();
+  },
 
   // -- conversations / chat -------------------------------------------------
   listConversations: (search?: string) =>

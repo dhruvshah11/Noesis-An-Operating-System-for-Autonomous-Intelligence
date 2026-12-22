@@ -68,6 +68,7 @@ Database changes need an Alembic migration in `backend/alembic/versions/` and a 
 | What an agent is allowed to do | `backend/noesis/kernel/` and the agent's `required_capabilities` |
 | How a run is executed or judged | `backend/noesis/services/kernel_services.py`, `runs.py` |
 | Retrieval and memory | `backend/noesis/services/knowledge.py` |
+| API key scopes or the audit log | `backend/noesis/services/api_keys.py`, `audit.py`, `backend/noesis/api/routes/v1_audit.py` |
 | The OpenAI-compatible API or MCP tools | `backend/noesis/api/routes/openai_compat.py`, `mcp_server.py`, `backend/noesis/services/assistant.py` |
 | A dashboard page | `frontend/app/<page>/page.tsx`, shared pieces in `frontend/src/components/` |
 | Jetson deployment | `deploy/jetson/` |

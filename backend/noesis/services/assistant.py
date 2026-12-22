@@ -23,16 +23,28 @@ from noesis.kernel.capabilities import Capability, CapabilityOp, PermissionDenie
 from noesis.kernel.kernel import SysCall
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Sequence
 
     from noesis.kernel.kernel import AgentHandle, Kernel
 
-ASSISTANT_CAPS = (
-    Capability(op=CapabilityOp.MODEL_INFERENCE, target="chat"),
-    Capability(op=CapabilityOp.RAG_SEARCH, target="*"),
-    Capability(op=CapabilityOp.MEMORY_READ, target="*"),
-    Capability(op=CapabilityOp.MEMORY_WRITE, target="semantic"),
-)
+# What each API-key scope lets the per-request kernel agent do.  A scope the
+# caller lacks is simply not in the agent's capability table, so the kernel
+# itself refuses the syscall, whatever the route code does.
+SCOPE_CAPABILITIES: dict[str, Capability] = {
+    "chat": Capability(op=CapabilityOp.MODEL_INFERENCE, target="chat"),
+    "documents:read": Capability(op=CapabilityOp.RAG_SEARCH, target="*"),
+    "memory:read": Capability(op=CapabilityOp.MEMORY_READ, target="*"),
+    "memory:write": Capability(op=CapabilityOp.MEMORY_WRITE, target="semantic"),
+}
+ASSISTANT_CAPS = tuple(SCOPE_CAPABILITIES.values())
+
+
+def capabilities_for(scopes: frozenset[str] | None) -> list[Capability]:
+    """Kernel capabilities for a caller's scopes (``None`` = a full session)."""
+    if scopes is None:
+        return list(ASSISTANT_CAPS)
+    return [cap for scope, cap in SCOPE_CAPABILITIES.items() if scope in scopes]
+
 
 MAX_PASSAGE_CHARS = 1200
 MAX_HISTORY_MESSAGES = 12
@@ -53,9 +65,14 @@ class ChatResult:
 class KernelSession:
     """A short-lived kernel agent acting for one authenticated API request."""
 
-    def __init__(self, kernel: Kernel, handle: AgentHandle) -> None:
+    def __init__(self, kernel: Kernel, handle: AgentHandle, capabilities: Sequence[Capability] = ASSISTANT_CAPS) -> None:
         self._kernel = kernel
         self._handle = handle
+        self._ops = frozenset(cap.op for cap in capabilities)
+
+    def can(self, op: CapabilityOp) -> bool:
+        """Whether this session was granted ``op`` (the kernel enforces it either way)."""
+        return op in self._ops
 
     @property
     def model(self) -> str:
@@ -136,12 +153,19 @@ class KernelSession:
 
 
 @asynccontextmanager
-async def kernel_session(kernel: Kernel, *, user_id: str, kind: str = "assistant") -> AsyncIterator[KernelSession]:
-    """Spawn a per-request kernel agent for ``user_id`` and release it afterwards."""
-    handle = kernel.spawn_agent(agent_id=f"{kind}-{uuid4().hex[:8]}", agent_type=kind, capabilities=list(ASSISTANT_CAPS))
-    kernel.bind_context(handle, user_id=user_id)
+async def kernel_session(
+    kernel: Kernel, *, user_id: str, kind: str = "assistant", scopes: frozenset[str] | None = None, actor: str = "session"
+) -> AsyncIterator[KernelSession]:
+    """Spawn a per-request kernel agent for ``user_id`` and release it afterwards.
+
+    The agent gets only the capabilities ``scopes`` allow; ``actor`` says how
+    the caller authenticated and ends up in the audit log.
+    """
+    capabilities = capabilities_for(scopes)
+    handle = kernel.spawn_agent(agent_id=f"{kind}-{uuid4().hex[:8]}", agent_type=kind, capabilities=capabilities)
+    kernel.bind_context(handle, user_id=user_id, actor=actor)
     try:
-        yield KernelSession(kernel, handle)
+        yield KernelSession(kernel, handle, capabilities)
     finally:
         kernel.release_agent(handle)
 
@@ -201,15 +225,18 @@ async def prepare_grounded_chat(
     sources: list[dict[str, Any]] = []
     memories: list[dict[str, Any]] = []
     if query:
-        # Retrieval problems must not block a chat: answer without grounding instead.
-        try:
-            sources = await session.search_documents(query, k=k_documents)
-        except (RuntimeError, PermissionError):
-            sources = []
-        try:
-            memories = await session.search_memory(query, k=k_memories)
-        except (RuntimeError, PermissionError):
-            memories = []
+        # Ground the answer in what the caller may read.  Retrieval problems
+        # must not block a chat: answer without grounding instead.
+        if session.can(CapabilityOp.RAG_SEARCH):
+            try:
+                sources = await session.search_documents(query, k=k_documents)
+            except (RuntimeError, PermissionError):
+                sources = []
+        if session.can(CapabilityOp.MEMORY_READ):
+            try:
+                memories = await session.search_memory(query, k=k_memories)
+            except (RuntimeError, PermissionError):
+                memories = []
     parts = [SYSTEM_PROMPT]
     if client_system:
         parts.append(f"Additional instructions from the application:\n{client_system}")

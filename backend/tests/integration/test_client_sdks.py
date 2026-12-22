@@ -200,6 +200,33 @@ async def test_mcp_sdk_session(live: dict[str, str]) -> None:
         assert bad.is_error
 
 
+async def test_mcp_sdk_with_a_limited_key(live: dict[str, str]) -> None:
+    """A read-only key is offered, and can call, only the document tools; the attempt to write is on record."""
+    from mcp import ClientSession
+    from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+
+    with httpx.Client(base_url=live["base"], timeout=30, trust_env=False) as http_admin:
+        token = http_admin.post("/v1/auth/login", json={"email": "dev@example.com", "password": PASSWORD}).json()["access_token"]
+        http_admin.headers["Authorization"] = f"Bearer {token}"
+        created = http_admin.post("/v1/auth/api-keys", json={"name": "read-only", "scopes": ["documents:read"], "expires_in_days": 7}).json()["data"]
+
+        async with (
+            create_mcp_http_client(headers={"Authorization": f"Bearer {created['key']}"}) as http,
+            streamable_http_client(f"{live['base']}/mcp", http_client=http) as streams,
+            ClientSession(streams[0], streams[1]) as session,
+        ):
+            await session.initialize()
+            assert [t.name for t in (await session.list_tools()).tools] == ["search_documents", "list_documents"]
+            found = await session.call_tool("search_documents", {"query": "how long do the batteries last during eclipse"})
+            assert not found.is_error and "38 minutes" in found.content[0].text
+            refused = await session.call_tool("remember", {"content": "A read-only key must not be able to store this."})
+            assert refused.is_error and "memory:write" in refused.content[0].text
+
+        mine = http_admin.get("/v1/audit", params={"actor": f"api_key:{created['prefix']}"}).json()["data"]
+        assert [(e["action"], e["outcome"]) for e in mine] == [("tools/call", "denied"), ("rag_search", "ok")]
+        assert http_admin.get("/v1/audit/verify").json()["data"]["ok"] is True
+
+
 async def test_mcp_sdk_rejects_a_bad_key(live: dict[str, str]) -> None:
     from mcp import ClientSession
     from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client

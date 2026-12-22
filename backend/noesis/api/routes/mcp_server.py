@@ -22,15 +22,18 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import JSONResponse
 
-from noesis.api.auth import current_user, get_user
+from noesis.api.auth import current_user, get_user, missing_scope_message, request_actor, request_scopes
 from noesis.config import get_settings
 from noesis.logging import get_logger
+from noesis.services import audit
 from noesis.services.assistant import ModelUnavailable, cited_sources, kernel_session, prepare_grounded_chat, sources_footer
 from noesis.services.runs import TERMINAL
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from contextlib import AbstractAsyncContextManager
 
+    from noesis.services.assistant import KernelSession
     from noesis.services.runs import RunManager, RunRecord
 
 log = get_logger(__name__)
@@ -136,6 +139,18 @@ TOOLS: list[dict[str, Any]] = [
 ]
 _TOOL_NAMES = {t["name"] for t in TOOLS}
 
+# The API-key scope each tool needs.  A caller is offered, and may call, only
+# the tools its scopes cover; the kernel enforces the same limits underneath.
+TOOL_SCOPES: dict[str, str] = {
+    "search_documents": "documents:read",
+    "list_documents": "documents:read",
+    "ask": "chat",
+    "recall_memory": "memory:read",
+    "remember": "memory:write",
+    "run_agent": "runs",
+    "get_run": "runs",
+}
+
 
 # ---------------------------------------------------------------------------
 # Tool implementations: (request, arguments) -> (text for the model, structured data)
@@ -147,6 +162,13 @@ def _kernel(request: Request) -> Any:
     if kernel is None:
         raise ToolError("the Noesis kernel is not running")
     return kernel
+
+
+def _session(request: Request) -> AbstractAsyncContextManager[KernelSession]:
+    """A kernel agent limited to what the caller's scopes allow."""
+    return kernel_session(
+        _kernel(request), user_id=str(get_user(request).id), kind="mcp", scopes=request_scopes(request), actor=request_actor(request)
+    )
 
 
 def _str_arg(args: dict[str, Any], name: str, *, min_len: int = 1) -> str:
@@ -165,7 +187,7 @@ def _int_arg(args: dict[str, Any], name: str, default: int, lo: int, hi: int) ->
 
 async def _search_documents(request: Request, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     query, k = _str_arg(args, "query"), _int_arg(args, "k", 5, 1, 20)
-    async with kernel_session(_kernel(request), user_id=str(get_user(request).id), kind="mcp") as session:
+    async with _session(request) as session:
         hits = await session.search_documents(query, k=k)
     results = [
         {
@@ -202,7 +224,7 @@ async def _list_documents(request: Request, _args: dict[str, Any]) -> tuple[str,
 
 async def _ask(request: Request, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     question = _str_arg(args, "question")
-    async with kernel_session(_kernel(request), user_id=str(get_user(request).id), kind="mcp") as session:
+    async with _session(request) as session:
         if not session.has_model:
             raise ToolError("no chat model is available on this Noesis instance; use search_documents instead")
         prompt = await prepare_grounded_chat(session, [{"role": "user", "content": question}])
@@ -216,7 +238,7 @@ async def _ask(request: Request, args: dict[str, Any]) -> tuple[str, dict[str, A
 
 async def _recall_memory(request: Request, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     query, k = _str_arg(args, "query"), _int_arg(args, "k", 5, 1, 20)
-    async with kernel_session(_kernel(request), user_id=str(get_user(request).id), kind="mcp") as session:
+    async with _session(request) as session:
         hits = await session.search_memory(query, k=k)
     memories = [
         {"id": h.get("id"), "content": h.get("summary") or h.get("content"), "memory_type": h.get("memory_type"), "importance": h.get("importance")}
@@ -232,7 +254,7 @@ async def _remember(request: Request, args: dict[str, Any]) -> tuple[str, dict[s
     importance = args.get("importance", 0.5)
     if isinstance(importance, bool) or not isinstance(importance, int | float) or not 0 <= float(importance) <= 1:
         raise ToolError("'importance' must be a number between 0 and 1")
-    async with kernel_session(_kernel(request), user_id=str(get_user(request).id), kind="mcp") as session:
+    async with _session(request) as session:
         memory = await session.store_memory(content[:4000], importance=float(importance))
     return "Remembered.", {"id": memory.get("id")}
 
@@ -264,7 +286,7 @@ def _runs(request: Request) -> RunManager:
 async def _run_agent(request: Request, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     goal, wait_s = _str_arg(args, "goal", min_len=5), _int_arg(args, "wait_seconds", 45, 0, 300)
     mgr = _runs(request)
-    record = await mgr.start(goal[:8000], user_id=str(get_user(request).id))
+    record = await mgr.start(goal[:8000], user_id=str(get_user(request).id), actor=request_actor(request))
     if wait_s:
         await mgr.wait(record.run_id, timeout_s=wait_s)
     return _run_view(record)
@@ -315,6 +337,18 @@ async def _call_tool(request: Request, params: dict[str, Any]) -> dict[str, Any]
     args = params.get("arguments") or {}
     if name not in _TOOL_NAMES or not isinstance(args, dict):
         raise LookupError(f"unknown tool: {name}")
+    needed = TOOL_SCOPES[str(name)]
+    if needed not in request_scopes(request):
+        await audit.record_event(
+            kind="scope.denied",
+            user_id=str(get_user(request).id),
+            actor=request_actor(request),
+            action="tools/call",
+            target=str(name),
+            outcome="denied",
+            detail=f"needs {needed}",
+        )
+        return {"content": [{"type": "text", "text": missing_scope_message((needed,))}], "isError": True}
     try:
         text, structured = await _HANDLERS[str(name)](request, args)
     except ToolError as exc:
@@ -351,7 +385,8 @@ async def _dispatch(request: Request, msg: Any) -> dict[str, Any] | None:
     if method == "ping":
         return _result(msg_id, {})
     if method == "tools/list":
-        return _result(msg_id, {"tools": TOOLS})
+        allowed = request_scopes(request)
+        return _result(msg_id, {"tools": [t for t in TOOLS if TOOL_SCOPES[t["name"]] in allowed]})
     if method == "tools/call":
         try:
             return _result(msg_id, await _call_tool(request, params))

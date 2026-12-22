@@ -26,8 +26,9 @@ Runs on a laptop, a server, or an **NVIDIA Jetson Orin** with a local model. No 
 - **Your data stays on your machine.** A local model through [Ollama](https://ollama.com), SQLite for storage, no external service required. Hosted models are an option, not a dependency.
 - **Agents that check their own work.** The coding agent writes complete files into a sandboxed workspace, runs `pytest` on them and repairs failures. A failing test is reported as a failed step, not papered over.
 - **Answers from your documents, with citations.** Upload PDF, DOCX, Markdown, HTML or CSV; retrieval is hybrid (BM25 + embeddings) and every claim points back to a passage.
-- **Nothing happens off the record.** Each agent gets only the capabilities its job needs. Every model call, tool call, search and memory access is a kernel syscall: checked, traced, and visible in the dashboard. Calls outside the capability table are denied and logged.
+- **Nothing happens off the record.** Each agent gets only the capabilities its job needs. Every model call, tool call, search and memory access is a kernel syscall: checked, and written to a permanent, hash-chained [audit log](#audit-log) together with who was behind it. Calls outside the capability table are denied and logged.
 - **It plugs into the tools you already use.** An OpenAI-compatible API and an MCP server ship in the box, so scripts, editors and agent frameworks can use your documents, memory and agents with a personal API key.
+- **Least privilege for every tool you connect.** An API key can be limited to exactly what a tool needs (say, search documents but never write memory or start agents) and given an expiry date. The limit is enforced by the kernel, not just by the route.
 - **Small enough to read.** One FastAPI service and one Next.js dashboard. Strict mypy, 400+ backend tests and 100+ frontend tests run in CI on Linux and Windows.
 
 ## Quick start (Docker)
@@ -67,7 +68,22 @@ The script detects JetPack and memory, picks a model size (3B on Orin Nano 8 GB,
 
 Create a key in the dashboard under **Settings → API keys & integrations**. A key acts as you and sees only your documents, memories and runs. It is shown once and stored only as a hash; revoke it any time from the same page.
 
-<p align="center"><img src="docs/assets/integrations.png" alt="The API keys panel in Settings, with copy-paste connection examples" width="820"></p>
+<p align="center"><img src="docs/assets/integrations.png" alt="Creating a limited API key in Settings: permissions, expiry and copy-paste connection examples" width="820"></p>
+
+### Limited keys
+
+A key has full access by default. Choose **Limited** to grant only some of these, and optionally an expiry of 30 days, 90 days or a year:
+
+| Scope | Lets the key | Used by |
+|---|---|---|
+| `documents:read` | Search and list your documents | `search_documents`, `list_documents`, grounding in `noesis-chat` |
+| `memory:read` | Recall your long-term memories | `recall_memory`, grounding in `noesis-chat` |
+| `memory:write` | Store new memories | `remember` |
+| `chat` | Ask the model | `noesis-chat`, `ask` |
+| `runs` | Start agent runs and read their results | `noesis-agent`, `run_agent`, `get_run`, `/v1/runs` |
+| `api` | Everything, including the rest of the REST API | full access |
+
+How it is enforced: the request is served by a short-lived kernel agent that is spawned with only the capabilities the key's scopes map to, so a `documents:read` key cannot write memory even if a route forgot to check. An MCP client is offered only the tools its key may call, and `noesis-chat` grounds its answer only in what the key may read. One thing to know: a run's agents work with your full data, so `runs` is a broad permission.
 
 The API listens on port 8000 (`http://localhost:8000`). The dashboard forwards to it as well, so `http://<host>:3000/api/backend` works wherever only the dashboard port is reachable.
 
@@ -131,6 +147,16 @@ Tool calls run as kernel agents under your identity, so they pass the same capab
 
 Runnable versions of all of this are in [`examples/`](examples/). The interoperability tests in [`backend/tests/integration/test_client_sdks.py`](backend/tests/integration/test_client_sdks.py) drive a live server with the official `openai` and `mcp` Python SDKs on every CI run; other clients are expected to work but are not tested here.
 
+## Audit log
+
+<p align="center"><img src="docs/assets/audit.png" alt="The Audit log page: entry counts, chain verification with the head hash, and the list of agent actions attributed to an API key" width="820"></p>
+
+Every kernel syscall, allowed or denied, is written to the `audit_log` table with the user, the agent, the target, the outcome and **how the user was acting**: a dashboard session or a particular API key. Key creation, key revocation and requests refused for a missing scope are recorded too. The log survives restarts; the dashboard's **Audit log** page shows it, filters it, and exports it as JSON Lines. Users see their own entries, administrators can see everyone's.
+
+Entries are chained: each stores the SHA-256 of its own fields plus the hash of the entry before it. **Verify chain** recomputes the chain and names the first entry that was edited, removed or inserted. The hash is plain SHA-256 over documented fields, so an export can be checked without Noesis.
+
+What this does not do: someone with write access to the database could rewrite the whole chain from some point on, or cut off its end. To close that gap, copy the head hash that verification shows to somewhere outside the machine from time to time; a later export that still contains it proves nothing before it changed.
+
 ## How a run works
 
 You give Noesis a goal ("write a module that parses ISO-8601 durations, with tests", "what does my handbook say about power budgets?").
@@ -150,7 +176,7 @@ Without a model (`LLM_MODE=off`, or the model is not reachable) the same pipelin
 | <img src="docs/assets/documents.png" alt="Documents page with hybrid search results"> | <img src="docs/assets/observability.png" alt="Observability page with syscall chart and trace log"> |
 | **Documents**: drag-and-drop upload, hybrid search with citations | **Observability**: syscall chart, trace log with denials highlighted, model-router profiles, usage |
 
-Also: **Chat** (live plan and step progress, verdict, workspace files), **Runs** (every step with its report: pytest output, retrieved passages, reflection issues, tool calls), **Memory** (typed long-term memories, recall ranked by relevance, importance and recency), **Agents** (the 12-agent roster with each agent's capability set, plus an invoke playground) and **Settings** (model status, API keys, service health).
+Also: **Chat** (live plan and step progress, verdict, workspace files), **Runs** (every step with its report: pytest output, retrieved passages, reflection issues, tool calls), **Memory** (typed long-term memories, recall ranked by relevance, importance and recency), **Agents** (the 12-agent roster with each agent's capability set, plus an invoke playground), **Audit log** (the permanent record, with chain verification and export) and **Settings** (model status, API keys, service health).
 
 The screenshots on this page were taken with the scripted demo model that ships in `backend/scripts/fake_ollama.py` (shown as `fake-coder`), so they can be reproduced without a GPU. The pipeline, the tests it runs and the traces are real; the wording of the answers comes from the script.
 
@@ -221,7 +247,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to propose a change.
 - **Runtime** (`backend/noesis/services/`): `kernel_services.py` (plan execution, synthesis, verdict), `runs.py` (background runs + SSE), `knowledge.py` (documents, chunks, hybrid retrieval, memory), `assistant.py` (grounded chat and tool sessions for the OpenAI-compatible API and MCP), `llm_setup.py` (model probe).
 - **Integrations** (`backend/noesis/api/routes/`): `openai_compat.py`, `mcp_server.py`, `v1_keys.py`.
 - **Storage**: SQLite by default (Postgres via `DATABASE_URL`), migrations in `backend/alembic/`. No vector database is required; Qdrant and Redis are optional.
-- **Auth**: users in the database; the first account is admin; JWT access + refresh tokens for the dashboard, hashed personal API keys for programs; every resource route is scoped to its owner.
+- **Auth**: users in the database; the first account is admin; JWT access + refresh tokens for the dashboard, hashed personal API keys with scopes and optional expiry for programs; every resource route is scoped to its owner.
+- **Audit** (`backend/noesis/services/audit.py`): the kernel hands every syscall span to one background writer, which appends it to the hash-chained `audit_log` table.
 
 More detail: [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -248,12 +275,13 @@ All settings are environment variables (or `backend/.env`).
 
 ## API
 
-OpenAPI docs at `/docs` when `APP_ENV` is not `production`. Routes are under `/v1` unless noted; a bearer token (session token or API key) is required except for health, auth and `/metrics`.
+OpenAPI docs at `/docs` when `APP_ENV` is not `production`. Routes are under `/v1` unless noted; a bearer token (session token or API key) is required except for health, auth and `/metrics`. An API key needs the `api` scope for these routes (`runs` is enough for the Runs row); the OpenAI-compatible routes and MCP check the scope each operation needs.
 
 | Area | Routes |
 |---|---|
 | Auth | `GET /auth/status`, `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `GET /auth/me` |
-| API keys | `GET/POST /auth/api-keys`, `DELETE /auth/api-keys/{id}` (dashboard session only: a key cannot manage keys) |
+| API keys | `GET/POST /auth/api-keys` (`scopes`, `expires_in_days`), `DELETE /auth/api-keys/{id}` (dashboard session only: a key cannot manage keys) |
+| Audit log | `GET /audit` (`outcome`, `kind`, `actor`, `before_seq`, `all`), `GET /audit/verify`, `GET /audit/export` |
 | OpenAI-compatible | `GET /models`, `POST /chat/completions` |
 | MCP | `POST /mcp` (not under `/v1`) |
 | Chat | `GET/POST /conversations`, `GET/PATCH/DELETE /conversations/{id}`, `POST /conversations/{id}/chat` |
@@ -273,6 +301,7 @@ The benchmark harnesses live in `backend/scripts/` (HumanEval and MBPP graded by
 - One run at a time by default (`MAX_CONCURRENT_RUNS=1`), which is what a single GPU can serve.
 - Small local models make mistakes. The tests the coding agent runs are the check; read the verdict, not just the answer.
 - The OpenAI-compatible API covers chat completions only, and the MCP server exposes tools only (no resources or prompts).
+- The audit log detects edits and deletions; it cannot detect a rewrite of the entire chain unless you keep a copy of the head hash elsewhere. It is never pruned, so it grows with use (roughly one row per agent action).
 - `AUTH_MODE=disabled` is for a single trusted machine. Do not expose such an instance to a network.
 
 ## Repository layout

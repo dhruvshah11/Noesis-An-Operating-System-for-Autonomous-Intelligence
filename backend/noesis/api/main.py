@@ -96,6 +96,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Initialise SQL (auto-create tables in dev)
     await init_database(create_tables=settings.app_env == "development")
 
+    # Permanent audit log: every kernel syscall from here on is written to the
+    # hash-chained ``audit_log`` table by one background writer.
+    from noesis.services import audit
+
+    audit_log = await audit.start()
+    kernel.set_audit_sink(audit_log.submit_span)
+
     # Accounts: env-configured admin (or the local user in AUTH_MODE=disabled).
     from noesis.api.auth import bootstrap_admin
     from noesis.core import ports as _auth_ports
@@ -177,6 +184,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await asyncio.wait_for(app.state.runs.shutdown(), timeout=3)
     except Exception as exc:  # pragma: no cover - best effort
         log.warning("app.runs.shutdown_failed", error=str(exc))
+    try:  # after the runs have stopped, so their last actions are written
+        kernel.set_audit_sink(None)
+        await asyncio.wait_for(audit.stop(), timeout=3)
+    except Exception as exc:  # pragma: no cover - best effort
+        log.warning("app.audit.stop_failed", error=str(exc))
     try:
         await asyncio.wait_for(plugin_manager.shutdown_all(), timeout=2)
     except Exception as exc:  # pragma: no cover - best effort

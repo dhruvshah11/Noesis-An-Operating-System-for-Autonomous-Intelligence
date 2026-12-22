@@ -25,8 +25,9 @@ from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from noesis.api.auth import get_user
+from noesis.api.auth import get_user, missing_scope_message, request_actor, request_scopes
 from noesis.logging import get_logger
+from noesis.services import audit
 from noesis.services.assistant import (
     ModelUnavailable,
     cited_sources,
@@ -144,6 +145,18 @@ async def chat_completions(request: Request, body: ChatCompletionRequest) -> Any
     if not query:
         return _error(status.HTTP_400_BAD_REQUEST, "messages must contain a user message with text", param="messages")
     user_id = str(get_user(request).id)
+    needed = "runs" if body.model == AGENT_MODEL else "chat"
+    if needed not in request_scopes(request):
+        await audit.record_event(
+            kind="scope.denied",
+            user_id=user_id,
+            actor=request_actor(request),
+            action="chat.completions",
+            target=body.model,
+            outcome="denied",
+            detail=f"needs {needed}",
+        )
+        return _error(status.HTTP_403_FORBIDDEN, missing_scope_message((needed,)), kind="permission_error", err_code="insufficient_scope")
     cid = f"chatcmpl-{uuid4().hex}"
     include_usage = bool((body.stream_options or {}).get("include_usage"))
     if body.model == AGENT_MODEL:
@@ -164,9 +177,10 @@ async def _grounded_completion(request: Request, body: ChatCompletionRequest, ci
             status.HTTP_503_SERVICE_UNAVAILABLE, f"{CHAT_MODEL} needs a chat model: {reason}", kind="server_error", err_code="model_unavailable"
         )
     max_tokens = body.max_completion_tokens or body.max_tokens
+    scopes, actor = request_scopes(request), request_actor(request)
 
     if not body.stream:
-        async with kernel_session(kernel, user_id=user_id) as session:
+        async with kernel_session(kernel, user_id=user_id, scopes=scopes, actor=actor) as session:
             prompt = await prepare_grounded_chat(session, body.messages)
             try:
                 result = await session.chat(prompt.messages, system_prompt=prompt.system_prompt, max_tokens=max_tokens, temperature=body.temperature)
@@ -184,7 +198,7 @@ async def _grounded_completion(request: Request, body: ChatCompletionRequest, ci
         answer = ""
         prompt_text = ""
         try:
-            async with kernel_session(kernel, user_id=user_id) as session:
+            async with kernel_session(kernel, user_id=user_id, scopes=scopes, actor=actor) as session:
                 prompt = await prepare_grounded_chat(session, body.messages)
                 prompt_text = prompt.system_prompt + "".join(m["content"] for m in prompt.messages)
                 async for delta in session.chat_stream(
@@ -256,7 +270,7 @@ async def _agent_completion(
         return _error(status.HTTP_400_BAD_REQUEST, f"{AGENT_MODEL} needs a goal of at least 5 characters", param="messages")
     earlier = turns[:-1] if turns and turns[-1]["role"] == "user" else turns
     context = "\n".join(f"{t['role']}: {t['content'][:600]}" for t in earlier[-6:]) or None
-    record = await mgr.start(query[:8000], user_id=user_id, context=context)
+    record = await mgr.start(query[:8000], user_id=user_id, context=context, actor=request_actor(request))
 
     def usage_of(rec: RunRecord) -> dict[str, int]:
         outcome = rec.outcome or {}

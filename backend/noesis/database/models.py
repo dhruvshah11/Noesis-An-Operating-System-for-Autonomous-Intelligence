@@ -222,3 +222,35 @@ class ApiKey(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Space-separated scope names (see ``noesis.services.api_keys.SCOPES``).
+    scopes: Mapped[str] = mapped_column(String(255), nullable=False, default="api", server_default="api")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuditEntry(Base):
+    """One line of the append-only audit log.
+
+    ``hash`` covers this entry's fields and ``prev_hash``, so the rows form a
+    chain: changing or removing an earlier row is detected when the chain is
+    verified (``noesis.services.audit``).
+    """
+
+    __tablename__ = "audit_log"
+
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    # No foreign key: the record of what an account did outlives the account.
+    user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    # Who acted: "session", "api_key:<prefix>" or "system".
+    actor: Mapped[str] = mapped_column(String(64), nullable=False, default="system")
+    # What happened: "syscall", "key.created", "key.revoked", "scope.denied", ...
+    kind: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    agent_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    target: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False, index=True)  # ok | denied | error
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    detail: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    trace_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    hash: Mapped[str] = mapped_column(String(64), nullable=False)

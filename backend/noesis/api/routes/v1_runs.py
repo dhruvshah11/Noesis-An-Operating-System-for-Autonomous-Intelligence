@@ -25,6 +25,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from noesis.api.auth import request_actor
 from noesis.api.deps import RequestID, ok_envelope
 from noesis.core import ports
 from noesis.types import APIEnvelope, ConversationStatus, Message, MessageRole, PageParams, TaskStatus
@@ -86,7 +87,7 @@ async def start_run(request: Request, req_id: RequestID, body: RunStartReq) -> A
         from noesis.api.routes.v1_m5 import owned_conversation
 
         await owned_conversation(request, body.conversation_id)
-    record = await mgr.start(body.goal, conversation_id=body.conversation_id, user_id=_subject(request), seed=body.seed)
+    record = await mgr.start(body.goal, conversation_id=body.conversation_id, user_id=_subject(request), seed=body.seed, actor=request_actor(request))
     return ok_envelope(record.summary(), request_id=req_id, meta={"llm": mgr.llm_enabled})
 
 
@@ -284,7 +285,7 @@ async def chat(request: Request, req_id: RequestID, conversation_id: UUID, body:
     conv.metadata["message_count"] = int(conv.metadata.get("message_count", 0)) + 1
     conv.updated_at = msg.created_at
     await conv_repo.update(conv)
-    record = await mgr.start(goal, conversation_id=conversation_id, user_id=_subject(request))
+    record = await mgr.start(goal, conversation_id=conversation_id, user_id=_subject(request), actor=request_actor(request))
     return ok_envelope({"message": msg.model_dump(mode="json"), "run": record.summary()}, request_id=req_id, meta={"llm": mgr.llm_enabled})
 
 

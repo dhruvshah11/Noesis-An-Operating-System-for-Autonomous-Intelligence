@@ -13,6 +13,20 @@ compat; see individual migration notes in the release notes.
 
 ### Added
 
+- **Scoped API keys**: a key can be limited to `documents:read`, `memory:read`,
+  `memory:write`, `chat` and/or `runs` (default `api`, full access) and given
+  an expiry.  Scopes are enforced on the REST routers, per model on the
+  OpenAI-compatible endpoint, per tool on the MCP server (which also lists
+  only the tools in scope), and by the kernel: the per-request agent is
+  spawned with only the capabilities the scopes map to.
+- **Permanent, tamper-evident audit log** (`audit_log`, migration 0006): every
+  kernel syscall with user, agent, target, outcome and actor (dashboard
+  session or which API key), plus key lifecycle and scope-denial events.
+  Entries form a SHA-256 hash chain; `GET /v1/audit/verify` reports the first
+  edited, missing or inserted entry.  `GET /v1/audit` lists and filters,
+  `GET /v1/audit/export` streams JSON Lines.  New **Audit log** dashboard page.
+- Runs record how they were started (`RunRecord.actor`), and every agent of a
+  run inherits that attribution (`kernel.set_acting`).
 - **Personal API keys** (`/v1/auth/api-keys`, Settings → API keys & integrations):
   `nsk_…` keys for programs, stored as SHA-256 hashes, shown once, revocable,
   scoped to their owner.  A key cannot create or revoke keys.

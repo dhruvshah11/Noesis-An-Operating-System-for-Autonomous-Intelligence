@@ -153,8 +153,13 @@ def _add_missing_nullable_columns(sync_conn: Any) -> None:
             continue
         have = {c["name"] for c in insp.get_columns(table.name)}
         for col in table.columns:
-            if col.name in have or not col.nullable:
+            if col.name in have:
+                continue
+            # A NOT NULL column can only be added when it carries a plain text default.
+            default = getattr(col.server_default, "arg", None)
+            if not col.nullable and not (isinstance(default, str) and default.replace("_", "").replace(":", "").isalnum()):
                 continue
             ddl_type = col.type.compile(dialect=sync_conn.dialect)
-            sync_conn.exec_driver_sql(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {ddl_type}')
+            suffix = "" if col.nullable else f" NOT NULL DEFAULT '{default}'"
+            sync_conn.exec_driver_sql(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {ddl_type}{suffix}')
             log.info("db.column_added", table=table.name, column=col.name)

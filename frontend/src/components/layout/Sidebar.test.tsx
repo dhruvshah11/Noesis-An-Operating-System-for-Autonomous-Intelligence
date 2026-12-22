@@ -15,7 +15,7 @@ vi.mock("@/lib/auth", () => ({
 describe("<Sidebar /> layout (navigation)", () => {
   it("renders every navigation item", () => {
     render(<Sidebar />);
-    ["Dashboard", "Chat", "Runs", "Agents", "Documents", "Memory", "Observability", "Benchmarks", "Settings"].forEach((label) => {
+    ["Dashboard", "Chat", "Runs", "Agents", "Documents", "Memory", "Observability", "Audit log", "Benchmarks", "Settings"].forEach((label) => {
       expect(screen.getByText(label)).toBeTruthy();
     });
   });
