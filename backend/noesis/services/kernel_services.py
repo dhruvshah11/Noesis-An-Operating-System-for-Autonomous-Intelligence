@@ -57,6 +57,7 @@ from noesis.logging import get_logger
 from noesis.services.orchestration import Orchestration, RunScope
 from noesis.tools import (
     FilesTool,
+    GitTool,
     PythonSandboxTool,
     ShellTool,
     TestRunnerTool,
@@ -130,6 +131,8 @@ def build_tool_registry(workspace: Path) -> ToolRegistry:
     reg.register(FilesTool(workspace, operations=("read", "write", "list", "mkdir", "delete")))
     reg.register(WebFetchTool())
     reg.register(TestRunnerTool(workspace))
+    if (workspace / ".git").exists():  # the conversation works on a cloned repository
+        reg.register(GitTool(workspace))
     return reg
 
 
@@ -197,6 +200,9 @@ class RunOutcome:
     llm_model: str | None = None
     # Which agent did what, in order (see ``noesis.services.orchestration``).
     orchestration: list[dict[str, Any]] = field(default_factory=list)
+    # For a run on a git repository: the patch against HEAD and its summary.
+    diff: str = ""
+    diff_stat: dict[str, Any] = field(default_factory=dict)
     judge: dict[str, Any] = field(default_factory=dict)
     supervisor: dict[str, Any] = field(default_factory=dict)
 
@@ -218,6 +224,8 @@ class RunOutcome:
             "files": self.files,
             "llm_model": self.llm_model,
             "orchestration": self.orchestration,
+            "diff": self.diff,
+            "diff_stat": self.diff_stat,
             "judge": self.judge,
             "supervisor": self.supervisor,
         }
@@ -228,6 +236,13 @@ class RunOutcome:
 # ---------------------------------------------------------------------------
 
 _AGENT_REGISTRY: dict[str, type[Agent]] = {at.value: cls for at, cls in AgentRoster.registry().items()}
+
+
+def _patch_summary(registry: ToolRegistry) -> str:
+    stat = dict(getattr(registry.get("git"), "last_stat", {}) or {})
+    if not stat.get("files_changed"):
+        return "The repository is unchanged."
+    return f"{stat['files_changed']} file(s) changed, {stat.get('insertions', 0)} insertion(s), {stat.get('deletions', 0)} deletion(s)."
 
 
 def _recall_summary(report: dict[str, Any]) -> str:
@@ -960,8 +975,9 @@ class AgentSvc:
             await self._persist_step(plan, step, result, run_id, conversation_id, user_id)
             results[step.id] = result
             ordered.append(result)
-            await self._emit(on_event, {"type": "step_finished", "run_id": str(run_id), "step": result.to_dict()})
+            # The stage is closed first: step_finished is a checkpoint, and what is saved there must include it.
             await orch.end(stage, _STAGE_STATUS.get(result.status, "done"), result.result_preview, {"mode": result.mode})
+            await self._emit(on_event, {"type": "step_finished", "run_id": str(run_id), "step": result.to_dict()})
         # Tool agent: take stock of the workspace through the files tool.
         run_files = sorted({f for r in ordered for f in ((r.report or {}).get("files_written") or [])})
         files: list[str] = []
@@ -978,6 +994,21 @@ class AgentSvc:
             )
             listing = next((str(c.get("stdout") or "") for c in inventory.get("call_log") or [] if c.get("ok")), "")
             files = [ln for ln in listing.splitlines() if ln.strip()]
+        diff, diff_stat = "", {}
+        if "git" in registry.names:
+            # Tool agent again: what this run changed in the repository, as a patch.
+            patch = await self._support(
+                orch,
+                ToolAgent(),
+                "review",
+                "Collect the changes as a patch",
+                {"calls": [{"name": "git", "args": {"operation": "diff"}}], "capture_output": True},
+                registry=registry,
+                summarize=lambda r: _patch_summary(registry),
+                **who,
+            )
+            diff = next((str(c.get("stdout") or "") for c in patch.get("call_log") or [] if c.get("ok")), "")
+            diff_stat = dict(getattr(registry.get("git"), "last_stat", {}) or {})
         # Only files this run wrote go into the answer; the workspace may hold
         # files from earlier turns of the same conversation.
         llms: list[AgentLLM] = []
@@ -1054,6 +1085,8 @@ class AgentSvc:
             workspace=str(workspace) if self._tools is None else "",
             files=files,
             llm_model=getattr(fin_llm, "model", None) or None,
+            diff=diff,
+            diff_stat=diff_stat,
         )
         if conversation_id is not None and self._msg_repo is not None:
             msg = Message(

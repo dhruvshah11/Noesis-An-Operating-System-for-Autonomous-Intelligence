@@ -133,6 +133,9 @@ export interface RunOutcome {
   readonly workspace?: string;
   readonly files?: string[];
   readonly llm_model?: string | null;
+  /** For a run on a git repository: the patch against HEAD and its summary. */
+  readonly diff?: string;
+  readonly diff_stat?: DiffStat;
   /** Which agent did what, in order (absent on runs made before orchestration was recorded). */
   readonly orchestration?: OrchestrationStage[];
   readonly judge?: { readonly winner_id?: string | null; readonly summary?: string; readonly mode?: string };
@@ -361,4 +364,19 @@ export interface ApprovalRequest {
   readonly status: "pending" | "approved" | "denied" | "expired";
   readonly created_at: string;
   readonly expires_in_s: number;
+}
+
+export interface DiffStat {
+  readonly files_changed?: number;
+  readonly insertions?: number;
+  readonly deletions?: number;
+  readonly files?: readonly { readonly path: string; readonly added: number; readonly removed: number }[];
+}
+
+/** The git repository attached to a conversation's workspace, if any. */
+export interface RepositoryInfo extends DiffStat {
+  readonly attached: boolean;
+  readonly url?: string;
+  readonly branch?: string;
+  readonly head?: string;
 }

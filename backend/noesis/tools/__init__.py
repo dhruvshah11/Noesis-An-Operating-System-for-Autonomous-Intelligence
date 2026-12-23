@@ -684,6 +684,9 @@ class FilesTool(ToolPort):
             target = _is_safe_path(self._root, rel)
         except ValueError as exc:
             return ToolResult(success=False, exit_code=13, stderr=str(exc))
+        if op in {"write", "mkdir", "delete"} and ".git" in target.relative_to(self._root.resolve()).parts:
+            # Git runs commands named in its own files (hooks, config); an agent must not be able to plant one.
+            return ToolResult(success=False, exit_code=13, stderr="the .git directory is managed by git and cannot be changed")
         with self._lock:
             if op == "read":
                 if not target.is_file():
@@ -1320,6 +1323,85 @@ class TestRunnerTool(ToolPort):
         )
 
 
+class GitTool(ToolPort):
+    """Read-only view of what changed in a workspace that is a git repository.
+
+    ``status`` lists changed files; ``diff`` returns the patch against
+    ``HEAD`` (new files included).  Git is always run through
+    :mod:`noesis.tools.sandbox`, because git executes commands named in a
+    repository's configuration and the repository content is not trusted.
+    """
+
+    _SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "advice.addEmptyPathspec=false")
+
+    def __init__(self, allowed_root: Path, *, timeout_s: float = 30.0, max_patch_chars: int = 200_000) -> None:
+        self._root = allowed_root.resolve()
+        self._timeout_s = timeout_s
+        self._max_patch = max_patch_chars
+        self.last_stat: dict[str, Any] = {}
+
+    @property
+    def name(self) -> str:
+        return "git"
+
+    @property
+    def description(self) -> str:
+        return "Show what changed in the repository: 'status' (changed files) or 'diff' (the patch against HEAD)."
+
+    @property
+    def parameter_schema(self) -> dict[str, Any]:
+        return {"type": "object", "required": ["operation"], "properties": {"operation": {"type": "string", "enum": ["status", "diff"]}}}
+
+    def _git(self, *args: str) -> tuple[int, str, str]:
+        from noesis.config import get_settings
+        from noesis.tools import sandbox
+
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self._root), "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
+        try:
+            proc, _level = sandbox.run(
+                ["git", *self._SAFE, *args], workspace=self._root, env=env, timeout=self._timeout_s, mode=get_settings().sandbox_mode
+            )
+        except subprocess.TimeoutExpired:
+            return 124, "", f"git timed out after {self._timeout_s:g}s"
+        except (OSError, sandbox.SandboxUnavailable) as exc:
+            return 126, "", str(exc)
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def invoke(self, args: Mapping[str, Any]) -> ToolResult:
+        op = _require(args, "operation", str)
+        if op not in {"status", "diff"}:
+            return ToolResult(success=False, exit_code=1, stderr=f"unknown operation {op!r}")
+        if not (self._root / ".git").exists():
+            return ToolResult(success=False, exit_code=2, stderr="this workspace is not a git repository")
+        code, _out, err = self._git("add", "--all", "--intent-to-add", ".")  # so new files show up in the diff
+        if code != 0:
+            return ToolResult(success=False, exit_code=code, stderr=err.strip()[:500] or "git add failed")
+        code, numstat, err = self._git("diff", "--no-ext-diff", "--no-textconv", "--numstat", "HEAD")
+        if code != 0:
+            return ToolResult(success=False, exit_code=code, stderr=err.strip()[:500] or "git diff failed")
+        files: list[dict[str, Any]] = []
+        for line in numstat.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3:
+                added, removed, path = parts
+                files.append({"path": path, "added": int(added) if added.isdigit() else 0, "removed": int(removed) if removed.isdigit() else 0})
+        stat = {
+            "files_changed": len(files),
+            "insertions": sum(f["added"] for f in files),
+            "deletions": sum(f["removed"] for f in files),
+            "files": files,
+        }
+        self.last_stat = stat
+        if op == "status":
+            listing = "\n".join(f"{f['path']} (+{f['added']} -{f['removed']})" for f in files) or "no changes"
+            return ToolResult(success=True, stdout=listing, structured=stat)
+        code, patch, err = self._git("diff", "--no-ext-diff", "--no-textconv", "HEAD")
+        if code != 0:
+            return ToolResult(success=False, exit_code=code, stderr=err.strip()[:500] or "git diff failed")
+        truncated = len(patch) > self._max_patch
+        return ToolResult(success=True, stdout=patch[: self._max_patch], structured={**stat, "truncated": truncated})
+
+
 class WebFetchTool(ToolPort):
     """Fetch a URL and strip HTML to human-readable text.
 
@@ -1398,6 +1480,7 @@ __all__ = [
     "EmailTool",
     "FilesTool",
     "GitHubTool",
+    "GitTool",
     "PythonSandboxTool",
     "ShellTool",
     "TestRunnerTool",

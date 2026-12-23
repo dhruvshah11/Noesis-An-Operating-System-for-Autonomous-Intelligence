@@ -57,6 +57,12 @@ services:
       MAX_TOKENS: ${MAX_TOKENS:-1536}
       TIMEOUT: ${LLM_TIMEOUT:-600}
       MAX_CONCURRENT_RUNS: "1"
+      # Safety (see the README): approval gates, sandbox level, repository clone hosts
+      APPROVAL_REQUIRED: ${APPROVAL_REQUIRED:-}
+      APPROVAL_TIMEOUT_S: ${APPROVAL_TIMEOUT_S:-300}
+      SANDBOX_MODE: ${SANDBOX_MODE:-auto}
+      REPO_CLONE_HOSTS: ${REPO_CLONE_HOSTS:-github.com,gitlab.com,bitbucket.org,codeberg.org}
+      REPO_MAX_MB: ${REPO_MAX_MB:-200}
     volumes:
       - noesis-data:/app/data
       - noesis-workspace:/app/workspace

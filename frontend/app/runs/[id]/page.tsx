@@ -11,6 +11,7 @@ import { Card, ErrorBox, PageHeader, Spinner, StatusPill } from "@/components/co
 import { Markdown } from "@/components/common/Markdown";
 import { DashboardShell } from "@/components/layout/DashboardShell";
 import { FileViewer } from "@/components/runs/FileViewer";
+import { DiffView } from "@/components/runs/DiffView";
 import { OrchestrationPanel } from "@/components/runs/OrchestrationPanel";
 import { RunProgress } from "@/components/runs/RunProgress";
 import { StepDetail } from "@/components/runs/StepDetail";
@@ -108,6 +109,11 @@ export default function RunDetailPage(): JSX.Element {
       <div className="grid gap-6 xl:grid-cols-[1fr_360px]">
         <div className="space-y-6">
           {running && !stages.length ? <RunProgress stream={stream} /> : null}
+          {outcome?.diff ? (
+            <Card title={`Changes to the repository (${outcome.diff_stat?.files_changed ?? 0} file${outcome.diff_stat?.files_changed === 1 ? "" : "s"}, +${outcome.diff_stat?.insertions ?? 0} −${outcome.diff_stat?.deletions ?? 0})`}>
+              <DiffView diff={outcome.diff} />
+            </Card>
+          ) : null}
           {outcome?.final_answer ? (
             <Card title="Final answer">
               <Markdown>{outcome.final_answer}</Markdown>

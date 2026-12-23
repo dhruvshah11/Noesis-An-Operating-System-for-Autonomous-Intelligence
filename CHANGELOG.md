@@ -13,6 +13,20 @@ compat; see individual migration notes in the release notes.
 
 ### Added
 
+- **Runs survive a restart** (`runs` table, migration 0007): state is saved at
+  each checkpoint; finished runs come back whole; in-flight runs continue
+  from their last finished step without re-planning.
+- **Approval gates** (`APPROVAL_REQUIRED`): the kernel pauses listed agent
+  actions until the user or an administrator approves or denies them in a
+  dashboard banner; no answer is a denial; an API key cannot decide.
+- **Sandbox for generated code** (`SANDBOX_MODE`): tests, generated scripts and
+  git run in Linux namespaces (no network, own process tree, read-only
+  filesystem outside the workspace) where the host allows, otherwise with
+  resource limits; the health page reports the level.
+- **Repository work**: attach a public git repository to a conversation, let
+  the agents change it, and download the tested result as a patch.  Agents
+  cannot write into `.git`, and an existing file is only rewritten if the
+  model saw all of it.
 - **All twelve agents take part in every run.**  Memory recalls and later
   stores the run, RAG points the planner at relevant documents, the
   Orchestrator turns the plan into dependency waves that set the execution

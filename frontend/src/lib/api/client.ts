@@ -16,6 +16,7 @@ import type {
   Me,
   MemoryItem,
   Message,
+  RepositoryInfo,
   RunDetail,
   RunOutcome,
   RunSummary,
@@ -45,6 +46,22 @@ export const api = {
   createApiKey: (name: string, scopes: string[] | null = null, expiresInDays: number | null = null) =>
     requestJson<ApiKey>("/v1/auth/api-keys", json({ name, scopes, expires_in_days: expiresInDays })),
   revokeApiKey: (id: string) => requestJson<{ revoked: boolean }>(`/v1/auth/api-keys/${id}`, { method: "DELETE" }),
+
+  // -- repository work ---------------------------------------------------------
+  getRepository: async (conversationId: string): Promise<{ info: RepositoryInfo; allowedHosts: string[] }> => {
+    const env = await requestEnvelope<RepositoryInfo>(`/v1/conversations/${conversationId}/repository`, { silent: true });
+    return { info: env.data ?? { attached: false }, allowedHosts: (env.meta?.allowed_hosts as string[] | undefined) ?? [] };
+  },
+  attachRepository: (conversationId: string, url: string, ref: string | null, replace = false) =>
+    requestJson<RepositoryInfo>(`/v1/conversations/${conversationId}/repository`, { ...json({ url, ref, replace }), silent: true }),
+  detachRepository: (conversationId: string) => requestJson<RepositoryInfo>(`/v1/conversations/${conversationId}/repository`, { method: "DELETE" }),
+  /** The changes as a patch (needs the bearer token, so it cannot be a plain link). */
+  repositoryPatch: async (conversationId: string): Promise<Blob> => {
+    const token = getAccessToken();
+    const res = await fetch(apiUrl(`/v1/conversations/${conversationId}/repository/diff`), { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) throw new HttpError(res.status, null, `Could not get the patch (HTTP ${res.status})`);
+    return res.blob();
+  },
 
   // -- approval gates ---------------------------------------------------------
   listApprovals: async (): Promise<{ enabled: boolean; rules: string[]; pending: ApprovalRequest[] }> => {

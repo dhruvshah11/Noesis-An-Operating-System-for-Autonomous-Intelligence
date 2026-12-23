@@ -32,6 +32,13 @@ Agents are synchronous (`dict` state in, `dict` state out) and run in worker thr
 
 `RunManager._run` opens with the Memory agent (recall) and the RAG agent (which documents are relevant; the planner gets their titles, not their text), then the Planner. `AgentSvc.execute` continues: the Orchestrator turns the plan's dependencies into waves and that order is the order the steps run in; each step is a stage; then the Tool agent inventories the workspace, the Executor writes candidate answers (the model's and a digest of the step results), the Judge picks the one consistent with the evidence (`JudgeAgent._judge_against_evidence`: written files, failed steps), the Critic scores it, the Executor issues the verdict, the Memory agent stores the episode through `MEMORY_WRITE`, and the Supervisor reports real tallies. Supporting agents run through `AgentSvc._support` as their own kernel agents with their own capability tables and make no model calls; `_stage_with_model` is used where a model is needed.
 
+### Durability, approval and isolation
+
+- **Runs survive a restart.** `RunManager._publish` saves a run to the `runs` table (`services/run_store.py`) at each checkpoint event (queued, run_started, step_finished, terminal). `RunManager.restore()` runs in the lifespan after the model probe: finished runs are loaded as they were; in-flight runs are resumed with `AgentSvc.execute(plan, completed=...)`, where the plan, the finished steps and the finished stages are all recovered from the saved event stream (`_resume_point`). A step's stage is closed before its `step_finished` event so a hard kill cannot lose it. A graceful shutdown leaves in-flight runs untouched; `MAX_RESUMES` bounds crash loops.
+- **Approval gates.** `Kernel.syscall` calls `ApprovalGate.check` after the capability check and before the handler. A matching call waits on a future that `POST /v1/approvals/{id}` resolves; a timeout resolves it as denied. A refusal is returned as a denied `SysCallResult`, so it is traced and audited like a capability denial. `RunManager.on_approval` mirrors requests onto the run's event stream.
+- **Sandbox.** `tools/sandbox.py` probes once whether `unshare` with user, mount, network, PID, IPC and UTS namespaces works, and runs commands through `tools/sandbox_init.py`, which remounts everything read-only except the workspace and applies rlimits before `exec`. The launcher refuses to touch mounts unless its mount namespace differs from its parent's. `TestRunnerTool` and `GitTool` both go through it; `/health/readyz` reports the level.
+- **Repository work.** `services/repos.py` validates and shallow-clones a repository into a conversation's workspace (API process, with network). `build_tool_registry` adds `GitTool` when the workspace has `.git`; `FilesTool` refuses writes under `.git`. `CodingAgent._repository_snapshot` ranks files by relevance to the task and tracks which were shown in full; only those may be rewritten. After the steps, the Tool agent runs `git diff` (in the sandbox) and the patch is stored on the outcome (`outcome.diff`, `outcome.diff_stat`).
+
 ## 2. Kernel (`kernel/`)
 
 - `kernel.py` — `Kernel.syscall(handle, call, payload)` is the single trust boundary. It maps the syscall to a `(CapabilityOp, target)` pair, checks the agent's capability table, dispatches to a handler, and records a span (`syscall`, `agent_id`, `target`, `success`, `denied`, `latency_ms`). Spans are kept in a 10 000-entry ring buffer (`GET /v1/kernel/traces`).
@@ -86,7 +93,7 @@ Providers call the HTTP APIs directly with httpx: Ollama, OpenAI-compatible (Ope
 
 ## 8. Persistence (`database/`)
 
-SQLAlchemy 2 async; SQLite by default, Postgres-compatible types. Migrations: `alembic/versions/0001`–`0006`. Containers run `python -m noesis.database.migrate` on start, which also adopts databases created by `create_all()` in development. Development startup additionally adds missing nullable columns to old SQLite files.
+SQLAlchemy 2 async; SQLite by default, Postgres-compatible types. Migrations: `alembic/versions/0001`–`0007`. Containers run `python -m noesis.database.migrate` on start, which also adopts databases created by `create_all()` in development. Development startup additionally adds missing nullable columns to old SQLite files.
 
 ## 9. Frontend (`frontend/`)
 

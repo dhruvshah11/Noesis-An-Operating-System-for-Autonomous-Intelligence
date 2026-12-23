@@ -36,7 +36,7 @@ LABEL org.opencontainers.image.title="Noesis backend" \
       org.opencontainers.image.licenses="MIT"
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl tini \
+    && apt-get install -y --no-install-recommends ca-certificates curl git tini \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 noesis \
     && useradd --system --uid 10001 --gid noesis --home-dir /app --shell /usr/sbin/nologin noesis

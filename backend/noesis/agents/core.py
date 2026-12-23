@@ -659,6 +659,38 @@ class CodingAgent(Agent):
     _MAX_CONTEXT_FILES = 8
     _MAX_REPAIRS = 2
 
+    _TEXT_SUFFIXES = (".py", ".md", ".txt", ".toml", ".cfg", ".ini", ".json", ".yaml", ".yml", ".js", ".ts", ".tsx", ".html", ".css", ".sh", ".rst")
+    _STOPWORDS = frozenset(
+        [
+            "the",
+            "and",
+            "for",
+            "with",
+            "that",
+            "this",
+            "from",
+            "into",
+            "your",
+            "you",
+            "are",
+            "was",
+            "not",
+            "but",
+            "add",
+            "fix",
+            "make",
+            "use",
+            "all",
+            "any",
+            "can",
+            "has",
+            "have",
+            "should",
+            "when",
+            "then",
+        ]
+    )
+
     def _workspace_snapshot(self, ctx: AgentRunContext) -> tuple[list[str], str]:
         paths = self._list_files(ctx)
         blocks: list[str] = []
@@ -673,6 +705,51 @@ class CodingAgent(Agent):
             budget -= len(body)
             blocks.append(f"--- {rel} ---\n{body}")
         return paths, "\n".join(blocks)
+
+    def _repository_snapshot(self, ctx: AgentRunContext, query: str) -> tuple[list[str], str, set[str]]:
+        """The files of an existing repository that matter for ``query``.
+
+        Returns every path, the contents to show the model, and the set of
+        files shown **in full**.  Only those may be rewritten: a model that
+        saw half a file would write back half a file.
+        """
+        from noesis.config import get_settings
+
+        settings = get_settings()
+        budget, per_file = settings.coding_context_chars, settings.coding_max_file_chars
+        paths = self._list_files(ctx)
+        words = {w for w in re.findall(r"[a-z_][a-z0-9_]{2,}", query.lower()) if w not in self._STOPWORDS}
+        candidates = [p for p in paths if p.endswith(self._TEXT_SUFFIXES)]
+
+        def path_score(path: str) -> int:
+            low = path.lower()
+            return sum(1 for w in words if w in low)
+
+        # Look inside the most promising files only: each read is a kernel call.
+        shortlist = sorted(candidates, key=lambda p: (-path_score(p), not p.endswith(".py"), p.count("/"), p))[:16]
+        scored: list[tuple[int, str, str]] = []
+        for rel in shortlist:
+            r = ctx.tools.invoke("files", {"operation": "read", "path": rel}, token=ctx.token, capabilities=ctx.capabilities)
+            if not r.success:
+                continue
+            low = r.stdout.lower()
+            scored.append((3 * path_score(rel) + sum(1 for w in words if w in low), rel, r.stdout))
+        scored.sort(key=lambda t: (-t[0], t[1]))
+        blocks: list[str] = []
+        complete: set[str] = set()
+        for score, rel, text in scored[: self._MAX_CONTEXT_FILES]:
+            if score == 0 and blocks:
+                break
+            if len(text) > per_file:
+                blocks.append(f"--- {rel} (first part only; too large to rewrite, do not return this file) ---\n{clip(text, 1200)}")
+                budget -= 1200
+            elif len(text) <= budget:
+                blocks.append(f"--- {rel} ---\n{text}")
+                complete.add(rel)
+                budget -= len(text)
+            if budget <= 0:
+                break
+        return paths, "\n".join(blocks), complete
 
     def _list_files(self, ctx: AgentRunContext) -> list[str]:
         r = ctx.tools.invoke("files", {"operation": "tree", "path": "."}, token=ctx.token, capabilities=ctx.capabilities)
@@ -726,23 +803,43 @@ class CodingAgent(Agent):
             "failed": int(r.structured.get("failed", 0)),
             "errors": int(r.structured.get("errors", 0)),
             "output": clip((r.stdout + "\n" + r.stderr).strip(), 4000),
+            # How isolated the tests were: "namespaces", "limits" or "none" (see noesis.tools.sandbox).
+            "sandbox": r.structured.get("sandbox"),
         }
 
     def _run_llm(self, state: dict[str, Any], ctx: AgentRunContext, llm: AgentLLM) -> dict[str, Any]:
         goal = str(state.get("goal") or "")
         task = str(state.get("step_description") or state.get("instructions") or goal)
-        existing, snapshot = self._workspace_snapshot(ctx)
+        in_repository = "git" in getattr(ctx.tools, "names", [])
+        rewritable: set[str] | None = None
+        if in_repository:
+            existing, snapshot, rewritable = self._repository_snapshot(ctx, f"{goal} {task}")
+        else:
+            existing, snapshot = self._workspace_snapshot(ctx)
         prompt = f"Overall goal: {goal}\nYour task: {task}\n"
+        if in_repository:
+            prompt += (
+                "\nThis workspace is an existing git repository. Change only what the task needs. When you change a file, "
+                "return its complete content with everything else kept exactly as it is. Put new tests next to the existing ones.\n"
+            )
         if state.get("target_file"):
             prompt += f"Target file: {state['target_file']}\n"
         prior = _prior_outputs(state, 2500)
         if prior:
             prompt += f"\nEarlier results:\n{prior}\n"
-        prompt += f"\nWorkspace files: {', '.join(existing) if existing else '(empty)'}\n"
+        prompt += f"\nWorkspace files: {', '.join(existing[:200]) if existing else '(empty)'}\n"
         if snapshot:
             prompt += f"\nCurrent contents:\n{snapshot}\n"
         data = complete_json(llm, prompt, system=_prompts.CODING_SYSTEM, max_tokens=3000)
         summary, files = self._clean_files(data)
+        protected: list[str] = []
+        if rewritable is not None:
+            # In a repository, an existing file may only be replaced if the model saw all of it.
+            known = set(existing)
+            protected = sorted(p for p, _ in files if p in known and p not in rewritable)
+            files = [(p, c) for p, c in files if p not in protected]
+            if not files:
+                raise LLMUnavailable(f"the model tried to rewrite file(s) it had not seen in full: {', '.join(protected)}")
         before: dict[str, str] = {}
         patches = self._write(ctx, files, before)
         written = [p for p, _ in files]
@@ -757,6 +854,9 @@ class CodingAgent(Agent):
                 summary2, fixed = self._clean_files(data)
             except LLMUnavailable:
                 break
+            if rewritable is not None:
+                allowed_now = rewritable | {p for p, _ in files}
+                fixed = [(p, c) for p, c in fixed if p not in set(existing) or p in allowed_now]
             summary = summary2 or summary
             merged = dict(files)
             merged.update(dict(fixed))
@@ -777,7 +877,8 @@ class CodingAgent(Agent):
             plan_steps=[f"write {p}" for p in written] + (["run pytest"] if test_result is not None else []),
             patches=patches,
             tests_added=[p for p in written if p.split("/")[-1].startswith("test_")],
-            summary=f"{summary}\n\n{test_line}".strip(),
+            summary=f"{summary}\n\n{test_line}".strip()
+            + (f"\n\nLeft unchanged (not seen in full, so not safe to rewrite): {', '.join(protected)}." if protected else ""),
             confidence=confidence,
             files_written=written,
             test_result=test_result,

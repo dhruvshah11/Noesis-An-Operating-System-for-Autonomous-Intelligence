@@ -29,6 +29,9 @@ Runs on a laptop, a server, or an **NVIDIA Jetson Orin** with a local model. No 
 - **Answers from your documents, with citations.** Upload PDF, DOCX, Markdown, HTML or CSV; retrieval is hybrid (BM25 + embeddings) and every claim points back to a passage.
 - **Nothing happens off the record.** Each agent gets only the capabilities its job needs. Every model call, tool call, search and memory access is a kernel syscall: checked, and written to a permanent, hash-chained [audit log](#audit-log) together with who was behind it. Calls outside the capability table are denied and logged.
 - **It plugs into the tools you already use.** An OpenAI-compatible API and an MCP server ship in the box, so scripts, editors and agent frameworks can use your documents, memory and agents with a personal API key.
+- **A person can be in the loop.** List the actions that need a human yes ([approval gates](#approval-gates)); the kernel pauses them until you approve or deny in the dashboard.
+- **It works on your code, not just toy files.** Attach a git repository to a chat and get the agents' changes back as a patch that was tested before you saw it ([repository work](#work-on-a-git-repository)).
+- **Generated code runs in a sandbox, and runs survive a restart.** Tests execute with no network and a read-only filesystem where the host allows it; a run interrupted by a restart continues from its last finished step.
 - **Least privilege for every tool you connect.** An API key can be limited to exactly what a tool needs (say, search documents but never write memory or start agents) and given an expiry date. The limit is enforced by the kernel, not just by the route.
 - **Small enough to read.** One FastAPI service and one Next.js dashboard. Strict mypy, 400+ backend tests and 100+ frontend tests run in CI on Linux and Windows.
 
@@ -158,6 +161,42 @@ Entries are chained: each stores the SHA-256 of its own fields plus the hash of 
 
 What this does not do: someone with write access to the database could rewrite the whole chain from some point on, or cut off its end. To close that gap, copy the head hash that verification shows to somewhere outside the machine from time to time; a later export that still contains it proves nothing before it changed.
 
+## Approval gates
+
+<p align="center"><img src="docs/assets/approval.png" alt="A banner in the dashboard: the coding agent wants to write a file; the exact arguments are shown with Deny and Approve buttons" width="820"></p>
+
+A capability says an agent *may* do something. A gate adds that a person must also agree *this time*. List the actions that need approval in `APPROVAL_REQUIRED`, as `syscall:target[:operation]` rules with `*` wildcards:
+
+```bash
+APPROVAL_REQUIRED=tool_invoke:web_fetch,tool_invoke:files:delete
+```
+
+When an agent makes a matching call, the kernel pauses it and every dashboard page shows a banner with what exactly the agent wants to do and who started the run. The user the agent works for, or an administrator, approves or denies. No answer within `APPROVAL_TIMEOUT_S` (default 300 seconds) is a denial. Deciding needs a dashboard session, so an API key cannot approve its own request. Requests and decisions are in the audit log. Gates are off by default.
+
+## Work on a git repository
+
+In a chat, attach a public repository (**Repository** card: address and optional branch). Noesis makes a shallow clone into that conversation's workspace, and from then on runs in the conversation work on the code:
+
+- The coding agent is shown the files most relevant to the task, changes them, and runs the test suite in the sandbox.
+- The Tool agent collects the result as a patch against the commit you cloned. The chat shows which files changed; the run page shows the diff; **Download patch** gives you a file that `git apply` accepts.
+- Nothing is pushed anywhere. Your repository changes only when you apply the patch.
+
+Guard rails: clones are https only, from the hosts in `REPO_CLONE_HOSTS` (GitHub, GitLab, Bitbucket and Codeberg by default), without credentials, up to `REPO_MAX_MB`. Agents cannot write into `.git`, and git itself is only ever run inside the sandbox. An existing file is rewritten only if the model was shown all of it, so a large file cannot be replaced by a fragment.
+
+What to expect today: this is aimed at Python projects with pytest tests. Tests run with the packages installed in the Noesis environment, so a project that needs other dependencies will fail to import them. Files larger than `CODING_MAX_FILE_CHARS` (6,000 characters by default, sized for small local models) are read but not rewritten; raise it together with your model's context window.
+
+## Sandbox for generated code
+
+Tests and generated code run through a sandbox that uses the best isolation the host allows. **Settings → Services** shows which level is active and why.
+
+| Level | Where | What it gives |
+|---|---|---|
+| `namespaces` | Linux with unprivileged user namespaces | No network, only its own processes visible, filesystem read-only outside the workspace, resource limits |
+| `limits` | Other POSIX hosts, and Linux where user namespaces are blocked | CPU-time, file-size and open-file limits, timeout kills everything it started, scrubbed environment. The code can still reach the network and the service user's files |
+| `none` | Windows | Scrubbed environment and timeout only |
+
+Inside Docker the default is `limits`, because Docker's default seccomp profile blocks the system calls that namespaces need. To get `namespaces` there, allow them for the backend container (for example `security_opt: ["seccomp=unconfined"]` in the compose file); that loosens the container's own confinement, so it is your call. `SANDBOX_MODE=namespaces` makes Noesis refuse to run generated code unless namespace isolation is available.
+
 ## How a run works
 
 You give Noesis a goal ("write a module that parses ISO-8601 durations, with tests", "what does my handbook say about power budgets?"). Twelve kinds of agent carry it out, in five phases. Each is spawned by the **kernel** with only the capabilities its job needs; every model call, tool call, search and memory access is a kernel **syscall**, checked against that capability table and recorded. A call outside the table is denied and logged.
@@ -267,6 +306,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to propose a change.
 - **Integrations** (`backend/noesis/api/routes/`): `openai_compat.py`, `mcp_server.py`, `v1_keys.py`.
 - **Storage**: SQLite by default (Postgres via `DATABASE_URL`), migrations in `backend/alembic/`. No vector database is required; Qdrant and Redis are optional.
 - **Auth**: users in the database; the first account is admin; JWT access + refresh tokens for the dashboard, hashed personal API keys with scopes and optional expiry for programs; every resource route is scoped to its owner.
+- **Safety** (`backend/noesis/services/approvals.py`, `backend/noesis/tools/sandbox.py`): approval gates in the kernel's syscall path, and the namespace sandbox that tests, generated code and git run in.
+- **Durability** (`backend/noesis/services/run_store.py`): runs are saved at each checkpoint and restored, or resumed, at startup.
 - **Audit** (`backend/noesis/services/audit.py`): the kernel hands every syscall span to one background writer, which appends it to the hash-chained `audit_log` table.
 
 More detail: [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -291,6 +332,12 @@ All settings are environment variables (or `backend/.env`).
 | `MAX_CONCURRENT_RUNS` | `1` | Runs executed at once (one GPU → keep 1) |
 | `TIMEOUT` | `300` | Seconds per model call |
 | `CORS_ORIGINS` | `http://localhost:3000` | Browser origins allowed to call the API and the MCP endpoint |
+| `APPROVAL_REQUIRED` | empty (off) | Agent actions a person must approve, e.g. `tool_invoke:web_fetch,tool_invoke:files:delete` |
+| `APPROVAL_TIMEOUT_S` | `300` | Seconds to wait for a decision before treating it as a denial |
+| `SANDBOX_MODE` | `auto` | `auto` · `namespaces` (refuse to run generated code without isolation) · `limits` · `off` |
+| `REPO_CLONE_HOSTS` | `github.com,gitlab.com,bitbucket.org,codeberg.org` | Hosts a repository may be cloned from (`*` = any https host) |
+| `REPO_MAX_MB` | `200` | Largest repository that may be attached |
+| `CODING_CONTEXT_CHARS` / `CODING_MAX_FILE_CHARS` | `8000` / `6000` | Existing code shown to the coding agent per step, and the largest existing file it may rewrite |
 
 ## API
 
@@ -300,6 +347,8 @@ OpenAPI docs at `/docs` when `APP_ENV` is not `production`. Routes are under `/v
 |---|---|
 | Auth | `GET /auth/status`, `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `GET /auth/me` |
 | API keys | `GET/POST /auth/api-keys` (`scopes`, `expires_in_days`), `DELETE /auth/api-keys/{id}` (dashboard session only: a key cannot manage keys) |
+| Approvals | `GET /approvals` (`all`, `history`), `POST /approvals/{id}` (dashboard session only) |
+| Repository | `GET/POST/DELETE /conversations/{id}/repository`, `GET /conversations/{id}/repository/diff` |
 | Audit log | `GET /audit` (`outcome`, `kind`, `actor`, `before_seq`, `all`), `GET /audit/verify`, `GET /audit/export` |
 | OpenAI-compatible | `GET /models`, `POST /chat/completions` |
 | MCP | `POST /mcp` (not under `/v1`) |
@@ -316,7 +365,9 @@ The benchmark harnesses live in `backend/scripts/` (HumanEval and MBPP graded by
 
 ## Known limits
 
-- Run state (progress, verdict) is held in memory: finished conversations and files persist, but a run in flight is lost if the API restarts.
+- A run interrupted by a restart continues from its last finished step; the step that was in progress runs again, and approval requests that were waiting are asked again. A run that is interrupted three times is marked failed.
+- Repository work targets Python projects with pytest and needs the project's dependencies to be present in the Noesis environment; large files are not rewritten (see above).
+- Inside Docker the sandbox runs at the `limits` level unless you allow user namespaces for the container.
 - One run at a time by default (`MAX_CONCURRENT_RUNS=1`), which is what a single GPU can serve.
 - Small local models make mistakes. The tests the coding agent runs are the check; read the verdict, not just the answer.
 - The OpenAI-compatible API covers chat completions only, and the MCP server exposes tools only (no resources or prompts).

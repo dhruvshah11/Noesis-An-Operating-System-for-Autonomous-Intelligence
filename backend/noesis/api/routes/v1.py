@@ -24,6 +24,7 @@ from noesis.api.routes.v1_keys import router as keys_router
 from noesis.api.routes.v1_m3 import auth_router, observability_router
 from noesis.api.routes.v1_m5 import router as m5_router
 from noesis.api.routes.v1_metrics import router as metrics_router
+from noesis.api.routes.v1_repos import router as repos_router
 from noesis.api.routes.v1_runs import router as runs_router
 
 router = APIRouter(tags=["v1"])
@@ -47,6 +48,7 @@ router.include_router(m5_router, dependencies=_full)
 router.include_router(runs_router, dependencies=_runs)
 router.include_router(audit_router, dependencies=_full)
 router.include_router(approvals_router, dependencies=_full)
+router.include_router(repos_router, dependencies=_full)
 router.include_router(openai_router, dependencies=_authed)  # scope per model, checked in the route
 
 __all__ = ["router"]

@@ -1,0 +1,137 @@
+"""Attaching a git repository to a conversation's workspace.
+
+The clone is made by the API process (it needs the network); everything that
+later *reads* the repository with git goes through :class:`GitTool`, which
+runs git in the sandbox, because a repository's content is not trusted.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from noesis.config import Settings, get_settings
+from noesis.logging import get_logger
+from noesis.tools import GitTool
+
+log = get_logger(__name__)
+
+CLONE_TIMEOUT_S = 180
+_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
+
+
+class RepoError(ValueError):
+    """The repository cannot be attached; the message is safe to show to the user."""
+
+
+def allowed_hosts(settings: Settings) -> list[str]:
+    return [h.strip().lower() for h in settings.repo_clone_hosts.split(",") if h.strip()]
+
+
+def validate_source(url: str, settings: Settings | None = None) -> tuple[str, bool]:
+    """Check a clone source.  Returns ``(source, is_local)`` or raises :class:`RepoError`."""
+    settings = settings or get_settings()
+    url = url.strip()
+    if not url or url.startswith("-") or any(ch in url for ch in "\n\r\t ") or len(url) > 500:
+        raise RepoError("that is not a repository address")
+    parts = urlsplit(url)
+    if parts.scheme in {"", "file"}:
+        if not settings.repo_allow_local:
+            raise RepoError("only https:// repository addresses are accepted")
+        path = Path(parts.path if parts.scheme == "file" else url)
+        if not (path / ".git").exists() and not (path / "HEAD").exists():
+            raise RepoError("there is no git repository at that path")
+        return str(path), True
+    if parts.scheme != "https":
+        raise RepoError("only https:// repository addresses are accepted")
+    if parts.username or parts.password:
+        raise RepoError("leave credentials out of the address; only public repositories can be cloned")
+    host = (parts.hostname or "").lower()
+    hosts = allowed_hosts(settings)
+    if "*" not in hosts and host not in hosts:
+        raise RepoError(f"cloning from {host or 'that host'} is not allowed here; allowed: {', '.join(hosts) or 'none'} (REPO_CLONE_HOSTS)")
+    return url, False
+
+
+def _size_mb(root: Path) -> float:
+    total = 0
+    for base, _dirs, names in os.walk(root):
+        for name in names:
+            try:
+                total += (Path(base) / name).stat().st_size
+            except OSError:
+                continue
+    return total / (1024 * 1024)
+
+
+def clone(url: str, dest: Path, *, ref: str | None = None, settings: Settings | None = None) -> None:
+    """Shallow-clone ``url`` into the empty directory ``dest`` (blocking; run it in a thread)."""
+    settings = settings or get_settings()
+    source, is_local = validate_source(url, settings)
+    if ref is not None and not _REF.match(ref):
+        raise RepoError("that is not a branch or tag name")
+    if shutil.which("git") is None:
+        raise RepoError("git is not installed on this server")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "git",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        f"protocol.file.allow={'always' if is_local else 'never'}",
+        "clone",
+        "--depth",
+        "1",
+        "--no-tags",
+        "--single-branch",
+    ]
+    if ref:
+        cmd += ["--branch", ref]
+    cmd += ["--", f"file://{source}" if is_local else source, str(dest)]
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(dest.parent), "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
+    for key in ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "GIT_SSL_CAINFO"):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=CLONE_TIMEOUT_S, check=False, env=env)
+    except subprocess.TimeoutExpired:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise RepoError(f"the clone took longer than {CLONE_TIMEOUT_S} seconds") from None
+    if proc.returncode != 0:
+        shutil.rmtree(dest, ignore_errors=True)
+        reason = (proc.stderr.strip().splitlines() or ["git clone failed"])[-1][:300]
+        raise RepoError(f"could not clone the repository: {reason}")
+    size = _size_mb(dest)
+    if size > settings.repo_max_mb:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise RepoError(f"the repository is {size:.0f} MB; the limit is {settings.repo_max_mb} MB (REPO_MAX_MB)")
+    log.info("repos.cloned", dest=dest.name, size_mb=round(size, 1))
+
+
+def describe(workspace: Path) -> dict[str, Any]:
+    """What is attached to a workspace and what has changed in it (blocking: runs git in the sandbox)."""
+    if not (workspace / ".git").exists():
+        return {"attached": False}
+    git = GitTool(workspace)
+    _c1, head, _e1 = git._git("rev-parse", "HEAD")
+    _c2, branch, _e2 = git._git("rev-parse", "--abbrev-ref", "HEAD")
+    _c3, origin, _e3 = git._git("config", "--get", "remote.origin.url")
+    status = git.invoke({"operation": "status"})
+    stat = status.structured if status.success else {"files_changed": 0, "insertions": 0, "deletions": 0, "files": []}
+    return {"attached": True, "url": origin.strip().removeprefix("file://"), "branch": branch.strip(), "head": head.strip(), **stat}
+
+
+def patch(workspace: Path) -> str:
+    """The changes against HEAD as a patch (blocking)."""
+    result = GitTool(workspace).invoke({"operation": "diff"})
+    if not result.success:
+        raise RepoError(result.stderr or "could not read the changes")
+    return result.stdout
+
+
+__all__ = ["RepoError", "allowed_hosts", "clone", "describe", "patch", "validate_source"]

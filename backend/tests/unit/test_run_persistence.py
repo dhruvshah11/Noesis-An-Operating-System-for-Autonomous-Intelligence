@@ -130,6 +130,9 @@ def test_a_run_interrupted_mid_step_continues_after_the_restart(test_settings: A
     saved = _row(run_id)
     assert saved["status"] == "running" and saved["outcome"] is None, "an interrupted run is not marked cancelled or failed"
     assert [e["type"] for e in saved["events"]].count("step_finished") == 1
+    checkpoint = [e["type"] for e in saved["events"]].index("step_finished")
+    closed = [e["stage"]["agent"] for e in saved["events"][:checkpoint] if e["type"] == "agent_finished" and e["stage"]["kind"] == "step"]
+    assert closed == ["research"], "the finished step's stage is part of the checkpoint, so a hard kill does not lose it"
 
     port = ScriptedChatPort(_routes([_files(GOOD_MODULE)]))
     _model_at_startup(monkeypatch, port)

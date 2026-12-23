@@ -1,0 +1,116 @@
+"""Work on a git repository: attach one to a conversation, see and download what the agents changed."""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+from typing import TYPE_CHECKING
+from uuid import UUID  # noqa: TC003 - FastAPI resolves the path parameter type at runtime
+
+from fastapi import APIRouter, HTTPException, Request, status
+from fastapi.responses import Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from noesis.api.auth import get_user, request_actor
+from noesis.api.deps import RequestID, ok_envelope
+from noesis.config import get_settings
+from noesis.services import audit, repos
+from noesis.types import APIEnvelope
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+router = APIRouter(tags=["repositories"])
+
+
+class AttachReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=3, max_length=500)
+    ref: str | None = Field(default=None, max_length=100, description="Branch or tag; the default branch when omitted.")
+    replace: bool = Field(default=False, description="Delete what is in the conversation's workspace first.")
+
+
+async def _workspace(request: Request, conversation_id: UUID) -> Path:
+    """The workspace of a conversation the caller owns (404 otherwise)."""
+    from noesis.api.routes.v1_m5 import owned_conversation
+
+    await owned_conversation(request, conversation_id)
+    services = getattr(request.app.state, "services", None)
+    if services is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "the agent runtime is not running")
+    workspace: Path = services[1].workspace_for(str(conversation_id))
+    return workspace
+
+
+def _refuse_while_running(request: Request, conversation_id: UUID) -> None:
+    mgr = getattr(request.app.state, "runs", None)
+    if mgr is not None and any(r.conversation_id == conversation_id for r in mgr.active()):
+        raise HTTPException(status.HTTP_409_CONFLICT, "a run is in progress for this conversation; wait for it or stop it first")
+
+
+@router.get("/conversations/{conversation_id}/repository", response_model=APIEnvelope)
+async def get_repository(request: Request, req_id: RequestID, conversation_id: UUID) -> APIEnvelope[object]:
+    """Whether a repository is attached, its branch and commit, and which files have changed."""
+    workspace = await _workspace(request, conversation_id)
+    info = await asyncio.to_thread(repos.describe, workspace)
+    return ok_envelope(info, request_id=req_id, meta={"allowed_hosts": repos.allowed_hosts(get_settings())})
+
+
+@router.post("/conversations/{conversation_id}/repository", response_model=APIEnvelope, status_code=status.HTTP_201_CREATED)
+async def attach_repository(request: Request, req_id: RequestID, conversation_id: UUID, body: AttachReq) -> APIEnvelope[object]:
+    """Clone a public repository into the conversation's workspace; later runs in this conversation work on it."""
+    workspace = await _workspace(request, conversation_id)
+    _refuse_while_running(request, conversation_id)
+    try:
+        repos.validate_source(body.url)
+    except repos.RepoError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+    if workspace.exists() and any(workspace.iterdir()):
+        if not body.replace:
+            raise HTTPException(status.HTTP_409_CONFLICT, "this conversation's workspace already has files; pass replace=true to delete them first")
+        await asyncio.to_thread(shutil.rmtree, workspace)
+    elif workspace.exists():
+        workspace.rmdir()
+    try:
+        await asyncio.to_thread(repos.clone, body.url, workspace, ref=body.ref)
+    except repos.RepoError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+    info = await asyncio.to_thread(repos.describe, workspace)
+    user = get_user(request)
+    await audit.record_event(
+        kind="repo.attached",
+        action="clone",
+        user_id=str(user.id),
+        actor=request_actor(request),
+        target=str(info.get("url") or body.url)[:255],
+        detail=f"at {str(info.get('head'))[:12]}",
+    )
+    return ok_envelope(info, request_id=req_id)
+
+
+@router.get("/conversations/{conversation_id}/repository/diff")
+async def repository_diff(request: Request, conversation_id: UUID) -> Response:
+    """Everything changed since the clone, as a patch that ``git apply`` accepts."""
+    workspace = await _workspace(request, conversation_id)
+    if not (workspace / ".git").exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no repository is attached to this conversation")
+    try:
+        text = await asyncio.to_thread(repos.patch, workspace)
+    except repos.RepoError as exc:
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc)) from None
+    headers = {"Content-Disposition": 'attachment; filename="noesis-changes.patch"', "Cache-Control": "no-store"}
+    return Response(content=text, media_type="text/x-diff; charset=utf-8", headers=headers)
+
+
+@router.delete("/conversations/{conversation_id}/repository", response_model=APIEnvelope)
+async def detach_repository(request: Request, req_id: RequestID, conversation_id: UUID) -> APIEnvelope[object]:
+    """Remove the clone (and any uncommitted changes in it) from the conversation's workspace."""
+    workspace = await _workspace(request, conversation_id)
+    _refuse_while_running(request, conversation_id)
+    if not (workspace / ".git").exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no repository is attached to this conversation")
+    await asyncio.to_thread(shutil.rmtree, workspace)
+    user = get_user(request)
+    await audit.record_event(kind="repo.detached", action="remove", user_id=str(user.id), actor=request_actor(request), target=str(conversation_id))
+    return ok_envelope({"attached": False}, request_id=req_id)

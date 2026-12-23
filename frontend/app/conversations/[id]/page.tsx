@@ -12,6 +12,7 @@ import { Markdown } from "@/components/common/Markdown";
 import { DashboardShell } from "@/components/layout/DashboardShell";
 import { FileViewer } from "@/components/runs/FileViewer";
 import { OrchestrationPanel } from "@/components/runs/OrchestrationPanel";
+import { RepositoryCard } from "@/components/runs/RepositoryCard";
 import { RunProgress } from "@/components/runs/RunProgress";
 import { VerdictCard } from "@/components/runs/VerdictCard";
 import { api } from "@/lib/api/client";
@@ -115,6 +116,7 @@ export default function ConversationDetailPage(): JSX.Element {
       void qc.invalidateQueries({ queryKey: ["conversation", id] });
       void qc.invalidateQueries({ queryKey: ["runs"] });
       void qc.invalidateQueries({ queryKey: ["run-files", runId] });
+      void qc.invalidateQueries({ queryKey: ["repository", id] });
     }
   }, [stream.status, qc, id, runId]);
 
@@ -299,6 +301,7 @@ export default function ConversationDetailPage(): JSX.Element {
               <p className="text-sm text-ink-500">The plan, agent steps, verdict and any files written will appear here.</p>
             </Card>
           )}
+          <RepositoryCard conversationId={id} running={running} />
         </aside>
       </div>
       {openFile && runId ? <FileViewer runId={runId} path={openFile} onClose={() => setOpenFile(null)} /> : null}

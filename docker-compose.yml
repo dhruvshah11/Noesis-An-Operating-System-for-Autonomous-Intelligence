@@ -48,6 +48,11 @@ services:
       context: ./backend
     image: noesis-backend:${NOESIS_TAG:-local}
     restart: unless-stopped
+    # Generated code runs with resource limits by default.  For full namespace isolation
+    # (no network, read-only filesystem) the container must be allowed to create user
+    # namespaces; uncomment to allow it.  This loosens the container's own confinement.
+    # security_opt:
+    #   - seccomp=unconfined
     depends_on:
       # Not required: with a hosted provider you can `docker compose up backend frontend`
       # and the API re-checks the model every 30 s in LLM_MODE=auto.
@@ -74,6 +79,12 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       TIMEOUT: ${LLM_TIMEOUT:-300}
       MAX_CONCURRENT_RUNS: ${MAX_CONCURRENT_RUNS:-1}
+      # Safety (see the README): approval gates, sandbox level, repository clone hosts
+      APPROVAL_REQUIRED: ${APPROVAL_REQUIRED:-}
+      APPROVAL_TIMEOUT_S: ${APPROVAL_TIMEOUT_S:-300}
+      SANDBOX_MODE: ${SANDBOX_MODE:-auto}
+      REPO_CLONE_HOSTS: ${REPO_CLONE_HOSTS:-github.com,gitlab.com,bitbucket.org,codeberg.org}
+      REPO_MAX_MB: ${REPO_MAX_MB:-200}
     volumes:
       - noesis-data:/app/data
       - noesis-workspace:/app/workspace
