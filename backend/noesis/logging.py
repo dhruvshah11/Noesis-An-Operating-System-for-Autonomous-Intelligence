@@ -152,7 +152,7 @@ def configure_logging() -> None:
     root.setLevel(log_level)
 
     # Silence noisy third-party loggers.
-    for noisy in ("httpx", "urllib3", "uvicorn.access", "httpcore"):
+    for noisy in ("httpx", "urllib3", "uvicorn.access", "httpcore", "aiosqlite"):
         logging.getLogger(noisy).setLevel(max(log_level, logging.WARNING))
 
 
