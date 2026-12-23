@@ -11,6 +11,8 @@ import { Card, ErrorBox, PageHeader, Spinner, StatusPill } from "@/components/co
 import { Markdown } from "@/components/common/Markdown";
 import { DashboardShell } from "@/components/layout/DashboardShell";
 import { FileViewer } from "@/components/runs/FileViewer";
+import { DiffView } from "@/components/runs/DiffView";
+import { OrchestrationPanel } from "@/components/runs/OrchestrationPanel";
 import { RunProgress } from "@/components/runs/RunProgress";
 import { StepDetail } from "@/components/runs/StepDetail";
 import { VerdictCard } from "@/components/runs/VerdictCard";
@@ -31,6 +33,7 @@ export default function RunDetailPage(): JSX.Element {
   const stream = useRunStream(live ? id : null);
   const running = ["connecting", "queued", "planning", "running"].includes(stream.status) && Boolean(live);
   const outcome = stream.outcome ?? detail.data?.outcome ?? null;
+  const stages = stream.stages.length ? stream.stages : outcome?.orchestration ?? [];
   const files = useQuery({ queryKey: ["run-files", id], queryFn: () => api.runFiles(id), enabled: ready && !running && Boolean(live) });
   const [openFile, setOpenFile] = useState<string | null>(null);
   const cancel = useMutation({
@@ -97,9 +100,20 @@ export default function RunDetailPage(): JSX.Element {
         </p>
       ) : null}
 
+      {stages.length || running ? (
+        <div className="mb-6">
+          <OrchestrationPanel stages={stages} live={running} />
+        </div>
+      ) : null}
+
       <div className="grid gap-6 xl:grid-cols-[1fr_360px]">
         <div className="space-y-6">
-          {running ? <RunProgress stream={stream} /> : null}
+          {running && !stages.length ? <RunProgress stream={stream} /> : null}
+          {outcome?.diff ? (
+            <Card title={`Changes to the repository (${outcome.diff_stat?.files_changed ?? 0} file${outcome.diff_stat?.files_changed === 1 ? "" : "s"}, +${outcome.diff_stat?.insertions ?? 0} −${outcome.diff_stat?.deletions ?? 0})`}>
+              <DiffView diff={outcome.diff} />
+            </Card>
+          ) : null}
           {outcome?.final_answer ? (
             <Card title="Final answer">
               <Markdown>{outcome.final_answer}</Markdown>

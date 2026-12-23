@@ -1,7 +1,12 @@
 /** Typed client for every backend route the dashboard uses. */
-import { requestEnvelope, requestJson } from "@/lib/api/http";
+import { apiUrl, getAccessToken, HttpError, requestEnvelope, requestJson } from "@/lib/api/http";
 import type {
   AgentInfo,
+  ApiKey,
+  ApprovalRequest,
+  AuditEntry,
+  AuditSummary,
+  AuditVerification,
   AuthStatus,
   Conversation,
   DocumentInfo,
@@ -11,9 +16,11 @@ import type {
   Me,
   MemoryItem,
   Message,
+  RepositoryInfo,
   RunDetail,
   RunOutcome,
   RunSummary,
+  ScopeInfo,
   SearchHit,
   Span,
   TokenPair,
@@ -29,6 +36,82 @@ export const api = {
   register: (email: string, password: string, full_name?: string) =>
     requestJson<TokenPair>("/v1/auth/register", { ...json({ email, password, full_name: full_name?.trim() ? full_name : null }), noAuth: true, silent: true }),
   me: () => requestJson<Me>("/v1/auth/me", { silent: true }),
+
+  // -- API keys (for the OpenAI-compatible endpoint and the MCP server) ------
+  listApiKeys: async (): Promise<{ keys: ApiKey[]; scopes: ScopeInfo[] }> => {
+    const env = await requestEnvelope<ApiKey[]>("/v1/auth/api-keys");
+    return { keys: env.data ?? [], scopes: (env.meta?.scopes as ScopeInfo[] | undefined) ?? [] };
+  },
+  /** `scopes` null = full access; `expiresInDays` null = never expires. */
+  createApiKey: (name: string, scopes: string[] | null = null, expiresInDays: number | null = null) =>
+    requestJson<ApiKey>("/v1/auth/api-keys", json({ name, scopes, expires_in_days: expiresInDays })),
+  revokeApiKey: (id: string) => requestJson<{ revoked: boolean }>(`/v1/auth/api-keys/${id}`, { method: "DELETE" }),
+
+  // -- backup ------------------------------------------------------------------
+  /** A consistent copy of the database (every account's data). */
+  downloadBackup: async (): Promise<{ blob: Blob; filename: string }> => {
+    const token = getAccessToken();
+    const res = await fetch(apiUrl("/v1/backup"), { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw new HttpError(res.status, null, body?.error ?? `Could not create a backup (HTTP ${res.status})`);
+    }
+    const named = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "");
+    return { blob: await res.blob(), filename: named?.[1] ?? "noesis-backup.db" };
+  },
+
+  // -- repository work ---------------------------------------------------------
+  getRepository: async (conversationId: string): Promise<{ info: RepositoryInfo; allowedHosts: string[]; localRoots: string[] }> => {
+    const env = await requestEnvelope<RepositoryInfo>(`/v1/conversations/${conversationId}/repository`, { silent: true });
+    return {
+      info: env.data ?? { attached: false },
+      allowedHosts: (env.meta?.allowed_hosts as string[] | undefined) ?? [],
+      localRoots: (env.meta?.local_roots as string[] | undefined) ?? [],
+    };
+  },
+  /** Work on a project without the internet: send it as a zip. */
+  uploadRepository: (conversationId: string, file: File, replace = false) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return requestJson<RepositoryInfo>(`/v1/conversations/${conversationId}/repository/upload${replace ? "?replace=true" : ""}`, { method: "POST", body: fd, silent: true });
+  },
+  attachRepository: (conversationId: string, url: string, ref: string | null, replace = false) =>
+    requestJson<RepositoryInfo>(`/v1/conversations/${conversationId}/repository`, { ...json({ url, ref, replace }), silent: true }),
+  detachRepository: (conversationId: string) => requestJson<RepositoryInfo>(`/v1/conversations/${conversationId}/repository`, { method: "DELETE" }),
+  /** The changes as a patch (needs the bearer token, so it cannot be a plain link). */
+  repositoryPatch: async (conversationId: string): Promise<Blob> => {
+    const token = getAccessToken();
+    const res = await fetch(apiUrl(`/v1/conversations/${conversationId}/repository/diff`), { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) throw new HttpError(res.status, null, `Could not get the patch (HTTP ${res.status})`);
+    return res.blob();
+  },
+
+  // -- approval gates ---------------------------------------------------------
+  listApprovals: async (): Promise<{ enabled: boolean; rules: string[]; pending: ApprovalRequest[] }> => {
+    const env = await requestEnvelope<ApprovalRequest[]>("/v1/approvals", { silent: true });
+    const meta = env.meta as { enabled?: boolean; rules?: string[] } | undefined;
+    return { enabled: Boolean(meta?.enabled), rules: meta?.rules ?? [], pending: env.data ?? [] };
+  },
+  decideApproval: (id: string, approve: boolean) => requestJson<ApprovalRequest>(`/v1/approvals/${id}`, json({ approve })),
+
+  // -- audit log --------------------------------------------------------------
+  listAudit: async (opts: { everyone?: boolean; outcome?: string | undefined; beforeSeq?: number; limit?: number } = {}) => {
+    const q = new URLSearchParams({ limit: String(opts.limit ?? 100) });
+    if (opts.everyone) q.set("all", "true");
+    if (opts.outcome) q.set("outcome", opts.outcome);
+    if (opts.beforeSeq) q.set("before_seq", String(opts.beforeSeq));
+    const env = await requestEnvelope<AuditEntry[]>(`/v1/audit?${q.toString()}`);
+    const meta = env.meta as { summary?: AuditSummary; next_before_seq?: number | null } | undefined;
+    return { entries: env.data ?? [], summary: meta?.summary ?? { total: 0, ok: 0, denied: 0, error: 0 }, nextBeforeSeq: meta?.next_before_seq ?? null };
+  },
+  verifyAudit: () => requestJson<AuditVerification>("/v1/audit/verify"),
+  /** The log as JSON Lines (a file download needs the bearer token, so it cannot be a plain link). */
+  exportAudit: async (everyone = false): Promise<Blob> => {
+    const token = getAccessToken();
+    const res = await fetch(apiUrl(`/v1/audit/export${everyone ? "?all=true" : ""}`), { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) throw new HttpError(res.status, null, `Export failed (HTTP ${res.status})`);
+    return res.blob();
+  },
 
   // -- conversations / chat -------------------------------------------------
   listConversations: (search?: string) =>

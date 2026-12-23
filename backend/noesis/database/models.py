@@ -44,6 +44,7 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     full_name: Mapped[str | None] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Not used: there is no administrator role.  Kept so existing databases need no migration.
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     hashed_password: Mapped[str | None] = mapped_column(String(255))
     external_id: Mapped[str | None] = mapped_column(String(255), index=True)
@@ -206,3 +207,77 @@ class DocumentChunk(Base):
     embedding_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     embedding_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+
+class ApiKey(Base):
+    """A long-lived personal API key.  Only the SHA-256 of the secret is stored."""
+
+    __tablename__ = "api_keys"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    # First characters of the secret, shown in listings so a user can tell keys apart.
+    prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    key_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Space-separated scope names (see ``noesis.services.api_keys.SCOPES``).
+    scopes: Mapped[str] = mapped_column(String(255), nullable=False, default="api", server_default="api")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuditEntry(Base):
+    """One line of the append-only audit log.
+
+    ``hash`` covers this entry's fields and ``prev_hash``, so the rows form a
+    chain: changing or removing an earlier row is detected when the chain is
+    verified (``noesis.services.audit``).
+    """
+
+    __tablename__ = "audit_log"
+
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    # No foreign key: the record of what an account did outlives the account.
+    user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    # Who acted: "session", "api_key:<prefix>" or "system".
+    actor: Mapped[str] = mapped_column(String(64), nullable=False, default="system")
+    # What happened: "syscall", "key.created", "key.revoked", "scope.denied", ...
+    kind: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    agent_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    target: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False, index=True)  # ok | denied | error
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    detail: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    trace_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class RunRow(Base):
+    """A run's state, saved at each checkpoint so it survives a restart of the API.
+
+    ``events_json`` holds the run's event stream; the plan, the finished
+    steps and the orchestration stages are all recovered from it.
+    """
+
+    __tablename__ = "runs"
+
+    run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    goal: Mapped[str] = mapped_column(Text, nullable=False)
+    actor: Mapped[str] = mapped_column(String(64), nullable=False, default="session")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    context: Mapped[str | None] = mapped_column(Text, nullable=True)
+    seed: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # How many times the run was picked up again after a restart.
+    resumes: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    events_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    outcome_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

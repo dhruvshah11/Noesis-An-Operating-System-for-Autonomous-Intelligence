@@ -519,7 +519,7 @@ NOESIS/
 │   └── CODEOWNERS
 │
 ├── ARCHITECTURE.md                     Full architecture + M7 runbook
-├── AUDIT.md                            Security capability map
+├── docs/archive/AUDIT.md               First-milestone self-review (historical)
 ├── CHANGELOG.md
 ├── CITATION.cff
 ├── LICENSE

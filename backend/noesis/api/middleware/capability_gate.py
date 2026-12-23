@@ -139,13 +139,14 @@ async def _signed_in_user(request: Request) -> bool:
     auth = request.headers.get("Authorization", "")
     if not auth.lower().startswith("bearer "):
         return False
-    try:
-        from noesis.api.auth import current_user
+    from noesis.api.auth import current_user, request_scopes
 
+    try:
         await current_user(request, auth)
     except HTTPException:
         return False
-    return True
+    # A scoped API key only reaches what its scopes name; these routes need full access.
+    return "api" in request_scopes(request)
 
 
 def requires_capabilities(*required: str) -> Callable[..., Awaitable[None]]:

@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { apiUrl, getAccessToken } from "@/lib/api/http";
-import type { ExecutionPlan, RunEvent, RunOutcome, RunStatus, StepResult } from "@/lib/api/types";
+import type { ExecutionPlan, OrchestrationStage, RunEvent, RunOutcome, RunStatus, StepResult } from "@/lib/api/types";
 
 export interface LiveStep {
   readonly step_id: string;
@@ -25,6 +25,8 @@ export interface RunStreamState {
   readonly status: RunStatus | "connecting";
   readonly plan: ExecutionPlan | null;
   readonly steps: LiveStep[];
+  /** Every agent stage announced so far, in order. */
+  readonly stages: OrchestrationStage[];
   readonly outcome: RunOutcome | null;
   readonly error: string | null;
   readonly events: RunEvent[];
@@ -59,8 +61,13 @@ export function reduceEvents(events: readonly RunEvent[]): Omit<RunStreamState, 
   let outcome: RunOutcome | null = null;
   let error: string | null = null;
   const steps = new Map<string, LiveStep>();
+  const stages = new Map<string, OrchestrationStage>();
   for (const ev of events) {
     switch (ev.type) {
+      case "agent_started":
+      case "agent_finished":
+        if (ev.stage) stages.set(ev.stage.id, ev.stage);
+        break;
       case "queued":
         status = "queued";
         break;
@@ -116,7 +123,17 @@ export function reduceEvents(events: readonly RunEvent[]): Omit<RunStreamState, 
         break;
     }
   }
-  return { status, plan, outcome, error, steps: [...steps.values()].sort((a, b) => a.index - b.index), events: [...events] };
+  // A finished run carries the authoritative list; until then use what was announced.
+  const finalStages = outcome?.orchestration;
+  return {
+    status,
+    plan,
+    outcome,
+    error,
+    steps: [...steps.values()].sort((a, b) => a.index - b.index),
+    stages: finalStages?.length ? [...finalStages] : [...stages.values()],
+    events: [...events],
+  };
 }
 
 export function useRunStream(runId: string | null | undefined): RunStreamState {

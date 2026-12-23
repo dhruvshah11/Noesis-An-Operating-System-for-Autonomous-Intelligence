@@ -70,7 +70,7 @@ trap {
 # ---------------------------------------------------------------------
 # GLOBAL CONSTANTS
 # ---------------------------------------------------------------------
-$REPO_ROOT = Split-Path -Parent $MyInvocation.MyCommand.Path
+$REPO_ROOT = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)  # this script lives in scripts/
 $BACKEND_DIR = Join-Path $REPO_ROOT "backend"
 $LOG_DIR = Join-Path $REPO_ROOT "docs\eval\w7_autorun_logs"
 $TIMESTAMP = Get-Date -Format "yyyyMMdd_HHmmss"

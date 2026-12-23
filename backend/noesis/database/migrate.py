@@ -67,6 +67,12 @@ def main() -> int:
             baseline = "0003_run_id_and_step_metadata"
         if "document_chunks" in tables:
             baseline = "0004_document_chunks"
+        if "api_keys" in tables:
+            baseline = "0005_api_keys"
+        if "audit_log" in tables:
+            baseline = "0006_key_scopes_audit_log"
+        if "runs" in tables:
+            baseline = "0007_runs"
         print(f"[migrate] existing schema without version table → stamping {baseline}", flush=True)
         command.stamp(cfg, baseline)
         # Columns added after the baseline may be missing on create_all DBs.

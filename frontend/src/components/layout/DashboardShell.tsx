@@ -4,6 +4,7 @@ import { ServerOff } from "lucide-react";
 import { useCallback, useState } from "react";
 
 import { Spinner } from "@/components/common";
+import { ApprovalsBanner } from "@/components/layout/ApprovalsBanner";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { Topbar } from "@/components/layout/Topbar";
 import { useRequireAuth } from "@/lib/auth";
@@ -41,7 +42,10 @@ export function DashboardShell({ children }: { readonly children: React.ReactNod
       <Sidebar compact={compact} />
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar compact={compact} onToggleCompact={onToggle} />
-        <main className="min-w-0 flex-1 animate-fade-in space-y-6 p-4 md:p-6 xl:p-8">{body}</main>
+        <main className="min-w-0 flex-1 animate-fade-in space-y-6 p-4 md:p-6 xl:p-8">
+          {auth.phase === "authenticated" ? <ApprovalsBanner /> : null}
+          {body}
+        </main>
       </div>
     </div>
   );

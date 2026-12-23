@@ -34,6 +34,7 @@ from noesis.api.deps import err_envelope
 from noesis.api.routes.bench_results import router as bench_results_router
 from noesis.api.routes.health import router as health_router
 from noesis.api.routes.llm_benchmark import router as llm_benchmark_router
+from noesis.api.routes.mcp_server import router as mcp_router
 from noesis.api.routes.v1 import router as v1_router
 from noesis.api.routes.v1_metrics import router as metrics_router
 from noesis.config import get_settings
@@ -95,6 +96,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Initialise SQL (auto-create tables in dev)
     await init_database(create_tables=settings.app_env == "development")
 
+    # Permanent audit log: every kernel syscall from here on is written to the
+    # hash-chained ``audit_log`` table by one background writer.
+    from noesis.services import audit
+
+    audit_log = await audit.start()
+    kernel.set_audit_sink(audit_log.submit_span)
+
     # Accounts: env-configured admin (or the local user in AUTH_MODE=disabled).
     from noesis.api.auth import bootstrap_admin
     from noesis.core import ports as _auth_ports
@@ -126,6 +134,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         max_concurrent=settings.max_concurrent_runs,
         run_timeout_s=settings.run_timeout_s,
     )
+    # Approval gates: the kernel asks a person before the actions the operator listed.
+    from noesis.services.approvals import ApprovalGate, parse_rules
+
+    app.state.approvals = ApprovalGate(parse_rules(settings.approval_required), settings.approval_timeout_s)
+    app.state.approvals.add_listener(app.state.runs.on_approval)
+    kernel.set_approval_gate(app.state.approvals)
+    # Bring back recent runs and continue any that a restart interrupted.
+    await app.state.runs.restore()
 
     # Warm up the optional clients that are configured (first connection is
     # expensive); unset QDRANT_URL / REDIS_URL means the service is disabled.
@@ -176,6 +192,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await asyncio.wait_for(app.state.runs.shutdown(), timeout=3)
     except Exception as exc:  # pragma: no cover - best effort
         log.warning("app.runs.shutdown_failed", error=str(exc))
+    try:  # after the runs have stopped, so their last actions are written
+        kernel.set_audit_sink(None)
+        await asyncio.wait_for(audit.stop(), timeout=3)
+    except Exception as exc:  # pragma: no cover - best effort
+        log.warning("app.audit.stop_failed", error=str(exc))
     try:
         await asyncio.wait_for(plugin_manager.shutdown_all(), timeout=2)
     except Exception as exc:  # pragma: no cover - best effort
@@ -320,6 +341,33 @@ def create_app() -> FastAPI:
     app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     @app.middleware("http")
+    async def _refuse_oversized_uploads(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        """Turn away a project upload that declares itself too large before any of it is stored.
+
+        The route also counts the bytes it reads, but by then the form parser
+        has already spooled the body to disk.  (A client that sends no
+        Content-Length is only stopped by the route's own count.)
+        """
+        if request.method == "POST" and request.url.path.endswith("/repository/upload"):
+            limit = settings.repo_max_mb * 1024 * 1024 + 1024 * 1024  # room for the multipart framing
+            declared = request.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > limit:
+                body = {"ok": False, "data": None, "error": f"the upload is larger than {settings.repo_max_mb} MB (REPO_MAX_MB)"}
+                return JSONResponse(body, status_code=413)
+        return await call_next(request)
+
+    @app.middleware("http")
+    async def _security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        """Headers every response should carry: no MIME sniffing, no framing, no referrer leaks."""
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        if request.url.path.startswith(("/v1/auth", "/v1/backup")):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
+    @app.middleware("http")
     async def _idempotency_key_tracker(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         """Attach the optional ``Idempotency-Key`` request header to state.
 
@@ -381,6 +429,8 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(llm_benchmark_router)
     app.include_router(bench_results_router)
+    # Model Context Protocol endpoint for assistants and agent frameworks (POST /mcp)
+    app.include_router(mcp_router)
     # Bare /metrics (prometheus scrape convention) — NOT under /v1
     app.include_router(metrics_router, include_in_schema=True)
 

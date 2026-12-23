@@ -8,7 +8,6 @@ export interface User {
   readonly id: string;
   readonly email: string;
   readonly full_name: string | null;
-  readonly is_admin: boolean;
 }
 
 export interface TokenPair {
@@ -29,7 +28,6 @@ export interface Me {
   readonly sub: string;
   readonly email: string;
   readonly full_name: string | null;
-  readonly is_admin: boolean;
   readonly roles: string[];
 }
 
@@ -133,6 +131,27 @@ export interface RunOutcome {
   readonly workspace?: string;
   readonly files?: string[];
   readonly llm_model?: string | null;
+  /** For a run on a git repository: the patch against HEAD and its summary. */
+  readonly diff?: string;
+  readonly diff_stat?: DiffStat;
+  /** Which agent did what, in order (absent on runs made before orchestration was recorded). */
+  readonly orchestration?: OrchestrationStage[];
+  readonly judge?: { readonly winner_id?: string | null; readonly summary?: string; readonly mode?: string };
+  readonly supervisor?: { readonly summary?: string; readonly healthy?: boolean; readonly findings?: string[]; readonly slowest?: string | null };
+}
+
+/** One piece of work done by one agent during a run. */
+export interface OrchestrationStage {
+  readonly id: string;
+  readonly agent: string;
+  readonly phase: "context" | "plan" | "work" | "review" | "close";
+  readonly title: string;
+  /** "stage" = orchestration work, "step" = a step of the plan. */
+  readonly kind: "stage" | "step";
+  readonly status: "running" | "done" | "skipped" | "failed";
+  readonly summary: string;
+  readonly duration_ms: number;
+  readonly step_id?: string | null;
 }
 
 export interface RunSummary {
@@ -167,6 +186,8 @@ export interface RunEvent {
   readonly status?: RunStatus;
   readonly error?: string;
   readonly goal?: string;
+  /** Present on agent_started / agent_finished events. */
+  readonly stage?: OrchestrationStage;
 }
 
 export interface RunDetail extends RunSummary {
@@ -266,4 +287,94 @@ export interface HealthReport {
   readonly status?: string;
   readonly subsystems?: { name: string; ok: boolean; detail?: string; latency_ms?: number }[];
   readonly [key: string]: unknown;
+}
+
+/** A personal API key; `key` (the secret) is present only in the response that creates it. */
+export interface ApiKey {
+  readonly id: string;
+  readonly name: string;
+  readonly prefix: string;
+  readonly created_at: string;
+  readonly last_used_at: string | null;
+  /** What the key may do; ["api"] is full access. */
+  readonly scopes: readonly string[];
+  readonly expires_at: string | null;
+  readonly key?: string;
+}
+
+export interface ScopeInfo {
+  readonly name: string;
+  readonly description: string;
+}
+
+/** One line of the permanent, hash-chained audit log. */
+export interface AuditEntry {
+  readonly seq: number;
+  readonly ts: string;
+  readonly user_id: string | null;
+  /** "session", "api_key:<prefix>" or "system". */
+  readonly actor: string;
+  readonly kind: string;
+  readonly agent_id: string | null;
+  readonly action: string;
+  readonly target: string | null;
+  readonly outcome: "ok" | "denied" | "error";
+  readonly latency_ms: number | null;
+  readonly detail: string | null;
+  readonly trace_id: string | null;
+  readonly prev_hash: string;
+  readonly hash: string;
+}
+
+export interface AuditSummary {
+  readonly total: number;
+  readonly ok: number;
+  readonly denied: number;
+  readonly error: number;
+}
+
+export interface AuditVerification {
+  readonly ok: boolean;
+  readonly entries_checked: number;
+  readonly first_seq: number | null;
+  readonly last_seq: number | null;
+  readonly head_hash: string | null;
+  readonly broken_at: number | null;
+  readonly reason: string | null;
+  readonly verified_at: string;
+}
+
+/** An agent action waiting for a person's decision (approval gates). */
+export interface ApprovalRequest {
+  readonly id: string;
+  readonly user_id: string;
+  /** "session" or "api_key:<prefix>": how the run that asks was started. */
+  readonly actor: string;
+  readonly run_id: string | null;
+  readonly agent_id: string;
+  readonly agent_type: string;
+  readonly syscall: string;
+  readonly target: string;
+  readonly operation: string | null;
+  readonly summary: string;
+  /** What the agent wants to do, as JSON text (may be cut short). */
+  readonly arguments: string;
+  readonly status: "pending" | "approved" | "denied" | "expired";
+  readonly created_at: string;
+  readonly expires_in_s: number;
+}
+
+export interface DiffStat {
+  readonly files_changed?: number;
+  readonly insertions?: number;
+  readonly deletions?: number;
+  readonly files?: readonly { readonly path: string; readonly added: number; readonly removed: number }[];
+}
+
+/** The git repository attached to a conversation's workspace, if any. */
+export interface RepositoryInfo extends DiffStat {
+  readonly attached: boolean;
+  readonly url?: string;
+  readonly branch?: string;
+  readonly head?: string;
 }

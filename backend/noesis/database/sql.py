@@ -45,8 +45,7 @@ def sql_engine() -> AsyncEngine:
         connect_args: dict = {}
         is_sqlite = url.startswith("sqlite")
         if is_sqlite:
-            # SQLite async requires ``check_same_thread=False`` plus we turn
-            # on WAL to avoid blocking readers during writes.
+            # SQLite async requires ``check_same_thread=False``.
             connect_args["check_same_thread"] = False
         engine_kwargs: dict[str, Any] = {
             "echo": settings.debug,
@@ -60,6 +59,10 @@ def sql_engine() -> AsyncEngine:
             engine_kwargs["pool_size"] = 5
             engine_kwargs["max_overflow"] = 10
         _engine = create_async_engine(url, **engine_kwargs)
+        if is_sqlite:
+            from sqlalchemy import event
+
+            event.listen(_engine.sync_engine, "connect", _tune_sqlite)
         log.info("db.engine_created", url=url)
     return _engine
 
@@ -143,6 +146,28 @@ async def init_database(*, create_tables: bool = True) -> None:
     log.info("db.initialised", create_tables=create_tables)
 
 
+def _tune_sqlite(dbapi_connection: Any, _record: Any) -> None:
+    """Per-connection SQLite settings for a server that writes often and is read concurrently.
+
+    * ``journal_mode=WAL``: readers are not blocked by a writer (the dashboard
+      polls while runs write audit entries and checkpoints).
+    * ``synchronous=NORMAL``: with WAL this is safe against application
+      crashes and syncs at checkpoints instead of on every commit, which is
+      what makes many small commits cheap on SD cards and eMMC.
+    * ``busy_timeout``: wait for a competing writer instead of failing with
+      "database is locked".
+    * ``foreign_keys=ON``: SQLite ignores ``ON DELETE CASCADE`` without it.
+    """
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA foreign_keys=ON")
+    finally:
+        cursor.close()
+
+
 def _add_missing_nullable_columns(sync_conn: Any) -> None:
     from sqlalchemy import inspect
 
@@ -153,8 +178,13 @@ def _add_missing_nullable_columns(sync_conn: Any) -> None:
             continue
         have = {c["name"] for c in insp.get_columns(table.name)}
         for col in table.columns:
-            if col.name in have or not col.nullable:
+            if col.name in have:
+                continue
+            # A NOT NULL column can only be added when it carries a plain text default.
+            default = getattr(col.server_default, "arg", None)
+            if not col.nullable and not (isinstance(default, str) and default.replace("_", "").replace(":", "").isalnum()):
                 continue
             ddl_type = col.type.compile(dialect=sync_conn.dialect)
-            sync_conn.exec_driver_sql(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {ddl_type}')
+            suffix = "" if col.nullable else f" NOT NULL DEFAULT '{default}'"
+            sync_conn.exec_driver_sql(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {ddl_type}{suffix}')
             log.info("db.column_added", table=table.name, column=col.name)

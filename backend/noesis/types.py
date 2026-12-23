@@ -53,7 +53,7 @@ class AgentType(StrEnum):
     """Specialised agents in the Noesis architecture.
 
     The 12-agent roster implements a hierarchical Judge/Critic/Executor/Supervisor
-    pattern (see AUDIT.md §5) on top of the 7 baseline agents.
+    pattern (see docs/archive/AUDIT.md §5) on top of the 7 baseline agents.
     """
 
     PLANNER = "planner"

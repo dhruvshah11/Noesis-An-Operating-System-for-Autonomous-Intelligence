@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import posixpath
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -421,6 +422,10 @@ class ReflectionAgent(Agent):
         base = ReflectionReport.model_validate(heuristic_out["report"])
         goal = str(state.get("goal") or "")
         prompt = f"Goal: {goal}\n\nWork produced so far:\n{clip(str(state.get('answer') or ''), 7000)}"
+        changes = str(state.get("changes") or "").strip()
+        if changes:
+            # Review the change itself, not only what the agents said about it.
+            prompt += f"\n\nThe actual changes to the repository (git diff):\n{clip(changes, 6000)}"
         data = complete_json(llm, prompt, system=_prompts.REFLECTION_SYSTEM, max_tokens=700)
         if not isinstance(data, dict):
             raise LLMUnavailable("reflection JSON was not an object")
@@ -659,6 +664,38 @@ class CodingAgent(Agent):
     _MAX_CONTEXT_FILES = 8
     _MAX_REPAIRS = 2
 
+    _TEXT_SUFFIXES = (".py", ".md", ".txt", ".toml", ".cfg", ".ini", ".json", ".yaml", ".yml", ".js", ".ts", ".tsx", ".html", ".css", ".sh", ".rst")
+    _STOPWORDS = frozenset(
+        [
+            "the",
+            "and",
+            "for",
+            "with",
+            "that",
+            "this",
+            "from",
+            "into",
+            "your",
+            "you",
+            "are",
+            "was",
+            "not",
+            "but",
+            "add",
+            "fix",
+            "make",
+            "use",
+            "all",
+            "any",
+            "can",
+            "has",
+            "have",
+            "should",
+            "when",
+            "then",
+        ]
+    )
+
     def _workspace_snapshot(self, ctx: AgentRunContext) -> tuple[list[str], str]:
         paths = self._list_files(ctx)
         blocks: list[str] = []
@@ -674,42 +711,224 @@ class CodingAgent(Agent):
             blocks.append(f"--- {rel} ---\n{body}")
         return paths, "\n".join(blocks)
 
+    def _repository_snapshot(self, ctx: AgentRunContext, query: str) -> tuple[list[str], str, set[str]]:
+        """The files of an existing repository that matter for ``query``.
+
+        Returns every path, the contents to show the model, and the set of
+        files shown **in full**.  Only those may be rewritten: a model that
+        saw half a file would write back half a file.
+        """
+        from noesis.config import get_settings
+
+        settings = get_settings()
+        budget, per_file = settings.coding_context_chars, settings.coding_max_file_chars
+        paths = self._list_files(ctx)
+        words = {w for w in re.findall(r"[a-z_][a-z0-9_]{2,}", query.lower()) if w not in self._STOPWORDS}
+        candidates = [p for p in paths if p.endswith(self._TEXT_SUFFIXES)]
+
+        def path_score(path: str) -> int:
+            low = path.lower()
+            return sum(1 for w in words if w in low)
+
+        # Look inside the most promising files only: each read is a kernel call.
+        shortlist = sorted(candidates, key=lambda p: (-path_score(p), not p.endswith(".py"), p.count("/"), p))[:16]
+        scored: list[tuple[int, str, str]] = []
+        for rel in shortlist:
+            r = ctx.tools.invoke("files", {"operation": "read", "path": rel}, token=ctx.token, capabilities=ctx.capabilities)
+            if not r.success:
+                continue
+            low = r.stdout.lower()
+            scored.append((3 * path_score(rel) + sum(1 for w in words if w in low), rel, r.stdout))
+        scored.sort(key=lambda t: (-t[0], t[1]))
+        blocks: list[str] = []
+        complete: set[str] = set()
+        for score, rel, text in scored[: self._MAX_CONTEXT_FILES]:
+            if score == 0 and blocks:
+                break
+            if len(text) > per_file or len(text) > budget:
+                excerpt = self._excerpt(text, words)
+                count = text.count("\n") + 1
+                blocks.append(f'--- {rel} (excerpts of a {count}-line file: change it with "edits", never return the whole file) ---\n{excerpt}')
+                budget -= len(excerpt)
+            else:
+                blocks.append(f"--- {rel} ---\n{text}")
+                complete.add(rel)
+                budget -= len(text)
+            if budget <= 0:
+                break
+        return paths, "\n".join(blocks), complete
+
     def _list_files(self, ctx: AgentRunContext) -> list[str]:
-        r = ctx.tools.invoke("files", {"operation": "tree", "path": "."}, token=ctx.token, capabilities=ctx.capabilities)
+        r = ctx.tools.invoke("files", {"operation": "tree", "path": ".", "limit": 20_000}, token=ctx.token, capabilities=ctx.capabilities)
         if not r.success:
             return []
         return [ln for ln in r.stdout.splitlines() if ln.strip()]
+
+    @staticmethod
+    def _clean_path(raw: Any) -> str | None:
+        """A model-supplied path as one canonical relative path, or ``None`` if it is unusable.
+
+        ``./app.py`` and ``a//b.py`` must mean the same file as ``app.py`` and
+        ``a/b.py``; otherwise the rule about files not seen in full could be
+        sidestepped by spelling the path differently.
+        """
+        text = str(raw or "").strip().replace("\\", "/").lstrip("/")
+        if not text:
+            return None
+        path = posixpath.normpath(text)
+        if path in {".", ""} or path.startswith("../") or path == ".." or path.startswith("/"):
+            return None
+        return path
 
     @staticmethod
     def _clean_files(data: Any) -> tuple[str, list[tuple[str, str]]]:
         if not isinstance(data, dict):
             raise LLMUnavailable("coding JSON was not an object")
         files: list[tuple[str, str]] = []
-        for f in data.get("files") or []:
+        listed = data.get("files")
+        for f in listed if isinstance(listed, list) else []:
             if not isinstance(f, dict):
                 continue
-            path = str(f.get("path") or "").strip().lstrip("/").replace("\\", "/")
+            path = CodingAgent._clean_path(f.get("path"))
             content = f.get("content")
-            if not path or ".." in path.split("/") or not isinstance(content, str):
+            if path is None or not isinstance(content, str):
                 continue
             files.append((path, content if content.endswith("\n") else content + "\n"))
         if not files:
             raise LLMUnavailable("model returned no files")
         return str(data.get("summary") or "").strip(), files
 
-    def _write(self, ctx: AgentRunContext, files: list[tuple[str, str]], before: dict[str, str]) -> list[PatchStep]:
-        patches: list[PatchStep] = []
+    @classmethod
+    def _clean_reply(cls, data: Any) -> tuple[str, list[tuple[str, str]], list[tuple[str, str, str]]]:
+        """Summary, whole files and targeted edits from the model's JSON (at least one change is required)."""
+        if not isinstance(data, dict):
+            raise LLMUnavailable("coding JSON was not an object")
+        edits: list[tuple[str, str, str]] = []
+        listed = data.get("edits")
+        for e in listed if isinstance(listed, list) else []:
+            if not isinstance(e, dict):
+                continue
+            path = cls._clean_path(e.get("path"))
+            find, replace = e.get("find"), e.get("replace")
+            if path is not None and isinstance(find, str) and isinstance(replace, str):
+                edits.append((path, find, replace))
+        try:
+            summary, files = cls._clean_files(data)
+        except LLMUnavailable:
+            if not edits:
+                raise
+            summary, files = str(data.get("summary") or "").strip(), []
+        return summary, files, edits
+
+    @staticmethod
+    def _locate(text: str, find: str) -> tuple[int, int, int]:
+        """Where ``find`` occurs in ``text``: (number of occurrences, start, end of the first)."""
+        count = text.count(find)
+        if count:
+            start = text.index(find)
+            return count, start, start + len(find)
+        # Tolerate differences in trailing whitespace: models often drop it when quoting code.
+        body = find[:-1] if find.endswith("\n") else find
+        wanted = [ln.rstrip() for ln in body.split("\n")]
+        lines = text.split("\n")
+        stripped = [ln.rstrip() for ln in lines]
+        hits = [k for k in range(len(lines) - len(wanted) + 1) if stripped[k : k + len(wanted)] == wanted] if any(wanted) else []
+        if not hits:
+            return 0, -1, -1
+        start = sum(len(ln) + 1 for ln in lines[: hits[0]])
+        end = start + sum(len(ln) + 1 for ln in lines[hits[0] : hits[0] + len(wanted)]) - 1
+        if find.endswith("\n") and end < len(text):
+            end += 1  # the quoted text ended its last line, so the line break belongs to the match
+        return len(hits), start, end
+
+    def _apply_edits(
+        self, ctx: AgentRunContext, edits: list[tuple[str, str, str]], before: dict[str, str], done: set[tuple[str, str, str]] | None = None
+    ) -> tuple[list[str], list[str]]:
+        """Apply find/replace edits to existing files of any size.
+
+        An edit is applied only when its ``find`` text occurs exactly once, so
+        the model cannot change a place it did not mean.  Returns the paths
+        that changed and one message per edit that could not be applied.
+        ``done`` collects applied edits across rounds: a model asked to repair
+        often sends an applied edit again, and that is not a failure.
+        """
+        done = done if done is not None else set()
+        changed: list[str] = []
+        failures: list[str] = []
+        current: dict[str, str] = {}
+        for path, find, replace in edits:
+            if path not in current:
+                r = ctx.tools.invoke("files", {"operation": "read", "path": path}, token=ctx.token, capabilities=ctx.capabilities)
+                if not r.success:
+                    failures.append(f'{path}: there is no such file (create new files with "files")')
+                    continue
+                current[path] = r.stdout
+                before.setdefault(path, r.stdout)
+            if not find.strip():
+                failures.append(f'{path}: "find" is empty')
+                continue
+            count, start, end = self._locate(current[path], find)
+            if count == 0:
+                if (path, find, replace) in done:
+                    continue  # sent again after it was applied
+                failures.append(
+                    f'{path}: the "find" text is not in the file; copy it exactly, starting with {clip(find.strip().splitlines()[0], 80)!r}'
+                )
+            elif count > 1:
+                failures.append(f'{path}: the "find" text occurs {count} times; include more surrounding lines so it is unique')
+            else:
+                crlf = "\r\n" in current[path] and "\r\n" not in replace  # keep the file's line endings
+                replace_text = replace.replace("\n", "\r\n") if crlf else replace
+                current[path] = current[path][:start] + replace_text + current[path][end:]
+                done.add((path, find, replace))
+                if path not in changed:
+                    changed.append(path)
+        for path in list(changed):
+            res = ctx.tools.invoke(
+                "files", {"operation": "write", "path": path, "content": current[path]}, token=ctx.token, capabilities=ctx.capabilities
+            )
+            if not res.success:
+                failures.append(f"{path}: could not be written: {res.stderr[:200]}")
+                changed.remove(path)
+        return changed, failures
+
+    @staticmethod
+    def _excerpt(text: str, words: set[str], limit: int = 2600) -> str:
+        """The parts of a large file that matter for a task: an outline, then the lines around keyword hits."""
+        lines = text.split("\n")
+        outline = [f"{n}: {ln.strip()[:100]}" for n, ln in enumerate(lines, start=1) if re.match(r"\s*(async def|def|class)\s+\w+", ln)][:40]
+        hit_lines = [n for n, ln in enumerate(lines) if any(w in ln.lower() for w in words)]
+        keep: set[int] = set()
+        for n in hit_lines[:12]:
+            keep.update(range(max(0, n - 8), min(len(lines), n + 9)))
+        if not keep:
+            keep = set(range(min(len(lines), 40)))
+        parts: list[str] = []
+        previous = -2
+        for n in sorted(keep):
+            if n != previous + 1:
+                parts.append(f"... (line {n + 1})")
+            parts.append(lines[n])
+            previous = n
+        body = "\n".join(parts)
+        head = "Outline (line: definition):\n" + "\n".join(outline) + "\n\n" if outline else ""
+        return clip(head, 1200) + clip(body, limit)
+
+    def _write(self, ctx: AgentRunContext, files: list[tuple[str, str]], before: dict[str, str]) -> None:
+        """Write whole files, remembering what each path held before this step first touched it."""
         for path, content in files:
             if path not in before:
                 old = ctx.tools.invoke("files", {"operation": "read", "path": path}, token=ctx.token, capabilities=ctx.capabilities)
                 before[path] = old.stdout if old.success else ""
-            res = ctx.tools.invoke("files", {"operation": "write", "path": path, "content": content}, token=ctx.token, capabilities=ctx.capabilities)
+            crlf = "\r\n" in before[path] and "\r\n" not in content  # keep the file's line endings
+            body = content.replace("\n", "\r\n") if crlf else content
+            res = ctx.tools.invoke("files", {"operation": "write", "path": path, "content": body}, token=ctx.token, capabilities=ctx.capabilities)
             if not res.success:
                 raise LLMUnavailable(f"could not write {path}: {res.stderr}")
-            patches.append(
-                PatchStep(target_file=path, operation="write", original=clip(before[path], 4000), proposed=clip(content, 4000), start_line_hint=0)
-            )
-        return patches
+
+    def _read(self, ctx: AgentRunContext, path: str) -> str | None:
+        r = ctx.tools.invoke("files", {"operation": "read", "path": path}, token=ctx.token, capabilities=ctx.capabilities)
+        return r.stdout if r.success else None
 
     def _run_tests(self, ctx: AgentRunContext, paths: list[str]) -> dict[str, Any] | None:
         test_files = [p for p in paths if p.endswith(".py") and (p.split("/")[-1].startswith("test_") or p.split("/")[-1].endswith("_test.py"))]
@@ -726,44 +945,99 @@ class CodingAgent(Agent):
             "failed": int(r.structured.get("failed", 0)),
             "errors": int(r.structured.get("errors", 0)),
             "output": clip((r.stdout + "\n" + r.stderr).strip(), 4000),
+            # How isolated the tests were: "namespaces", "limits" or "none" (see noesis.tools.sandbox).
+            "sandbox": r.structured.get("sandbox"),
         }
 
     def _run_llm(self, state: dict[str, Any], ctx: AgentRunContext, llm: AgentLLM) -> dict[str, Any]:
         goal = str(state.get("goal") or "")
         task = str(state.get("step_description") or state.get("instructions") or goal)
-        existing, snapshot = self._workspace_snapshot(ctx)
+        in_repository = "git" in getattr(ctx.tools, "names", [])
+        rewritable: set[str] | None = None
+        if in_repository:
+            existing, snapshot, rewritable = self._repository_snapshot(ctx, f"{goal} {task}")
+        else:
+            existing, snapshot = self._workspace_snapshot(ctx)
         prompt = f"Overall goal: {goal}\nYour task: {task}\n"
+        if in_repository:
+            prompt += (
+                '\nThis workspace is an existing git repository. Change only what the task needs, with "edits" wherever you can. '
+                "If you return a whole file, keep everything else in it exactly as it is. Put new tests next to the existing ones.\n"
+            )
         if state.get("target_file"):
             prompt += f"Target file: {state['target_file']}\n"
         prior = _prior_outputs(state, 2500)
         if prior:
             prompt += f"\nEarlier results:\n{prior}\n"
-        prompt += f"\nWorkspace files: {', '.join(existing) if existing else '(empty)'}\n"
+        prompt += f"\nWorkspace files: {', '.join(existing[:200]) if existing else '(empty)'}\n"
         if snapshot:
             prompt += f"\nCurrent contents:\n{snapshot}\n"
         data = complete_json(llm, prompt, system=_prompts.CODING_SYSTEM, max_tokens=3000)
-        summary, files = self._clean_files(data)
-        before: dict[str, str] = {}
-        patches = self._write(ctx, files, before)
-        written = [p for p, _ in files]
+        summary, files, edits = self._clean_reply(data)
+        known = set(existing)
+        protected: list[str] = []
+        before: dict[str, str] = {}  # what each touched path held before this step ("" = new file)
+        touched: list[str] = []
+        mine: set[str] = set()  # written whole by this step, so it may write them whole again
+        applied_edits: set[tuple[str, str, str]] = set()
+
+        def guard(candidates: list[tuple[str, str]]) -> list[tuple[str, str]]:
+            """In a repository, an existing file may only be replaced whole if the model saw all of it."""
+            if rewritable is None:
+                return candidates
+            allowed = rewritable | mine
+            # "Existing" is checked on disk, not only against the listing the model was given.
+            blocked = sorted(p for p, _ in candidates if p not in allowed and (p in known or self._read(ctx, p) is not None))
+            protected.extend(b for b in blocked if b not in protected)
+            return [(p, c) for p, c in candidates if p not in blocked]
+
+        def apply(reply_files: list[tuple[str, str]], reply_edits: list[tuple[str, str, str]]) -> list[str]:
+            """Carry out one reply.  Only what this reply names is written: earlier work stays as it is on disk."""
+            reply_files = guard(reply_files)
+            self._write(ctx, reply_files, before)
+            mine.update(p for p, _ in reply_files)
+            changed, failed = self._apply_edits(ctx, reply_edits, before, applied_edits)
+            touched.extend(p for p in [*(p for p, _ in reply_files), *changed] if p not in touched)
+            return failed
+
+        failures = apply(files, edits)
+        if not touched and not failures and protected:
+            raise LLMUnavailable(f"the model tried to rewrite file(s) it had not seen in full: {', '.join(protected)}")
         attempts = 1
-        test_result = self._run_tests(ctx, self._list_files(ctx))
-        while test_result is not None and not test_result["ok"] and not test_result.get("denied") and attempts <= self._MAX_REPAIRS:
+        test_result = self._run_tests(ctx, self._list_files(ctx)) if touched else None
+        while attempts <= self._MAX_REPAIRS and (failures or (test_result is not None and not test_result["ok"] and not test_result.get("denied"))):
             attempts += 1
-            current = "\n".join(f"--- {p} ---\n{clip(c, 2500)}" for p, c in files)
-            repair = f"{prompt}\nFiles you wrote:\n{current}\n\nTest output:\n{test_result['output']}\n\n{_prompts.CODING_REPAIR_SUFFIX}"
+            # Show the files as they are now, not as they were first written.
+            current = "\n".join(f"--- {p} ---\n{clip(self._read(ctx, p) or '', 2500)}" for p in touched if p in mine)
+            edited = [p for p in touched if p not in mine]
+            feedback = f"Files you wrote (current content):\n{current}\n" if current else ""
+            if edited:
+                feedback += f"\nEdits already applied to: {', '.join(edited)}\n"
+            if failures:
+                feedback += "\nThese edits could NOT be applied:\n" + "\n".join(f"- {f}" for f in failures) + "\n"
+            if test_result is not None and not test_result["ok"]:
+                feedback += f"\nTest output:\n{test_result['output']}\n"
+            suffix = _prompts.CODING_REPAIR_SUFFIX if test_result is not None and not test_result["ok"] else _prompts.CODING_EDIT_RETRY_SUFFIX
             try:
-                data = complete_json(llm, repair, system=_prompts.CODING_SYSTEM, max_tokens=3000)
-                summary2, fixed = self._clean_files(data)
+                data = complete_json(llm, f"{prompt}\n{feedback}\n{suffix}", system=_prompts.CODING_SYSTEM, max_tokens=3000)
+                summary2, fixed, more_edits = self._clean_reply(data)
             except LLMUnavailable:
                 break
             summary = summary2 or summary
-            merged = dict(files)
-            merged.update(dict(fixed))
-            files = list(merged.items())
-            patches = self._write(ctx, files, before)
-            written = sorted({*written, *(p for p, _ in fixed)})
-            test_result = self._run_tests(ctx, self._list_files(ctx))
+            failures = apply(fixed, more_edits)
+            test_result = self._run_tests(ctx, self._list_files(ctx)) if touched else None
+        if not touched:
+            raise LLMUnavailable("no change could be applied: " + ("; ".join(failures)[:600] or "the model returned nothing usable"))
+        written = sorted(touched)
+        patches = [
+            PatchStep(
+                target_file=p,
+                operation="write" if p in mine else "edit",
+                original=clip(before.get(p, ""), 4000),
+                proposed=clip(self._read(ctx, p) or "", 4000),
+            )
+            for p in written
+        ]
         if test_result is None:
             status, confidence, test_line = TaskStatus.SUCCESS, 0.6, "No tests were run."
         elif test_result["ok"]:
@@ -777,7 +1051,9 @@ class CodingAgent(Agent):
             plan_steps=[f"write {p}" for p in written] + (["run pytest"] if test_result is not None else []),
             patches=patches,
             tests_added=[p for p in written if p.split("/")[-1].startswith("test_")],
-            summary=f"{summary}\n\n{test_line}".strip(),
+            summary=f"{summary}\n\n{test_line}".strip()
+            + (f"\n\nLeft unchanged (not seen in full, so not safe to rewrite): {', '.join(protected)}." if protected else "")
+            + (f"\n\nEdits that could not be applied: {'; '.join(failures)[:600]}" if failures else ""),
             confidence=confidence,
             files_written=written,
             test_result=test_result,
@@ -1770,6 +2046,8 @@ class ToolAgent(Agent):
                         "exit_code": r.exit_code,
                         "stdout_preview": r.stdout[:160],
                         "stderr_preview": r.stderr[:160],
+                        # Full output for callers that act on it (the workspace inventory).
+                        **({"stdout": r.stdout[:20000]} if state.get("capture_output") else {}),
                     }
                 )
                 if r.success:
@@ -1902,9 +2180,69 @@ class JudgeAgent(Agent):
         )
         return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
 
+    @staticmethod
+    def _judge_against_evidence(prompt: str, cands: list[tuple[str, str]], evidence: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+        """Pick the candidate answer that agrees with what the run actually did.
+
+        No model call: each candidate is checked against facts the runtime
+        knows (files written, failed steps), which is exactly where a written
+        summary can go wrong.
+        """
+        files = [str(f) for f in evidence.get("files_written") or []]
+        failed = [str(f) for f in evidence.get("failed_steps") or []]
+        preferred = str(evidence.get("preferred") or "")
+        scored: list[RankedCandidate] = []
+        for cid, text in cands:
+            low = text.lower()
+            strengths: list[str] = []
+            weaknesses: list[str] = []
+            score = 0.5
+            if len(text.strip()) < 40:
+                weaknesses.append("too short to be an answer")
+                score -= 0.4
+            if files:
+                named = [f for f in files if f.lower() in low or f.rsplit("/", 1)[-1].lower() in low]
+                if len(named) == len(files):
+                    strengths.append(f"names all {len(files)} file(s) the run wrote")
+                    score += 0.1
+            if failed:
+                if any(word in low for word in ("fail", "error", "could not", "did not", "unable", "not pass")):
+                    strengths.append("reports the failed step(s)")
+                    score += 0.2
+                else:
+                    weaknesses.append(f"does not mention that {len(failed)} step(s) failed")
+                    score -= 0.4
+            elif not weaknesses:
+                strengths.append("consistent with the step results")
+            if cid == preferred and not weaknesses:
+                strengths.append("written for the reader rather than assembled from step logs")
+                score += 0.1
+            rationale = "; ".join(strengths + weaknesses) or "no distinguishing features"
+            bounded = round(max(0.0, min(1.0, score)), 3)
+            scored.append(RankedCandidate(candidate_id=cid, rank=1, score=bounded, strengths=strengths, weaknesses=weaknesses, rationale=rationale))
+        scored.sort(key=lambda c: (-c.score, c.candidate_id != preferred, c.candidate_id))
+        ranked = [c.model_copy(update={"rank": i}) for i, c in enumerate(scored, start=1)]
+        tie = len(ranked) >= 2 and ranked[0].score == ranked[1].score
+        winner = ranked[0]
+        report = JudgeReport(
+            prompt=prompt,
+            candidates=ranked,
+            winner_id=winner.candidate_id,
+            tie=tie,
+            summary=f"Chose '{winner.candidate_id}' of {len(ranked)} candidate answer(s): {winner.rationale}.",
+            confidence=round(min(0.95, 0.5 + winner.score / 2), 3),
+            mode="evidence",
+        )
+        return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
+
     def run(self, state: dict[str, Any], ctx: AgentRunContext) -> dict[str, Any]:
         prompt = str(state.get("prompt") or state.get("query") or "").strip()
         raw_cands: Any = state.get("candidates") or state.get("answers")
+        evidence = state.get("evidence")
+        if isinstance(evidence, dict) and isinstance(raw_cands, list | tuple) and raw_cands:
+            pairs = [(str(c.get("id") or f"cand_{i}"), str(c.get("text") or "")) for i, c in enumerate(raw_cands) if isinstance(c, dict)]
+            if pairs:
+                return self._judge_against_evidence(prompt, pairs, evidence, state)
         llm = _llm(ctx)
         if llm is not None and isinstance(raw_cands, list | tuple) and raw_cands:
             cands = [
@@ -2356,16 +2694,20 @@ class SupervisorReport(BaseModel):
     status_counts: dict[str, int] = Field(default_factory=dict)
     summary: str
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    # Filled when supervising a real run (``state["step_results"]``).
+    findings: list[str] = Field(default_factory=list)
+    slowest: str | None = None
+    healthy: bool = True
 
 
 class SupervisorAgent(Agent):
-    """SPAWN/KILL surface: builds a plan-tree, mints sub-tokens for fan-out.
+    """Oversees a run: tallies what every agent did and flags what went wrong.
 
-    Does NOT actually run real spawns (that's kernel scheduler privilege).
-    Instead it:
-      1. Validates that the spawner token carries SPAWN_AGENT.
-      2. Computes the task-tree + counts sub-tokens it would mint.
-      3. Returns a deterministic report so the kernel can apply it.
+    Given ``state["step_results"]`` (what each step of a run returned) it
+    reports real counts, the slowest step, model fallbacks and failures, and
+    whether the run was healthy.  Given only a goal it sizes the task tree it
+    would supervise, with every task still pending.  It requires SPAWN_AGENT
+    and refuses to work without it.
     """
 
     name = "supervisor"
@@ -2393,23 +2735,18 @@ class SupervisorAgent(Agent):
                     confidence=0.0,
                 ),
             )
+        results = state.get("step_results")
+        if isinstance(results, list):
+            return self._supervise(state, [r for r in results if isinstance(r, dict)])
         tokens = PlannerAgent._tokenise(goal) if goal else []
         n = max(2, min(8, 2 + len(tokens) // 5))
-        # Build mock status distribution deterministically from token hash
-        h = int(hashlib.md5(goal.encode("utf-8") or b"default").hexdigest()[:8], 16)
-        failed = h % max(1, n // 3)
-        pending = max(0, min(n // 2, (h >> 8) % (n // 2 + 1)))
-        completed = max(0, n - failed - pending)
-        status_counts = {
-            TaskStatus.SUCCESS.name.lower(): completed,
-            TaskStatus.RUNNING.name.lower(): pending,
-            TaskStatus.FAILED.name.lower(): failed,
-        }
+        # Nothing has run yet: every task of the tree is still pending.
+        failed, completed, pending = 0, 0, n
+        status_counts = {TaskStatus.PENDING.name.lower(): pending}
         minted = n  # one sub-token per sub-task
         summary = (
-            f"Supervisor built {n}-task tree for goal {goal[:80]!r}. "
-            f"Would mint {minted} sub-tokens.  Tree snapshot: completed={completed}, running={pending}, failed={failed}. "
-            f"SPA privilege: verified on token={ctx.token.id.hex[:8]}."
+            f"Supervisor sized a {n}-task tree for goal {goal[:80]!r}; all {n} tasks are pending and would each get a sub-token. "
+            f"SPAWN privilege verified on token={ctx.token.id.hex[:8]}."
         )
         return _add_result_status(
             state,
@@ -2426,6 +2763,49 @@ class SupervisorAgent(Agent):
             ),
         )
 
+    @staticmethod
+    def _supervise(state: dict[str, Any], results: list[dict[str, Any]]) -> dict[str, Any]:
+        """Report on steps that actually ran."""
+        names = [str(r.get("status") or "").upper() for r in results]
+        completed = names.count("SUCCESS")
+        failed = names.count("FAILED")
+        waiting = names.count("AWAITING_INPUT")
+        other = len(results) - completed - failed - waiting
+        findings: list[str] = []
+        for r in results:
+            who = f"{r.get('agent_type')} (step {int(r.get('index') or 0) + 1})"
+            status = str(r.get("status") or "").upper()
+            if status == "FAILED":
+                findings.append(f"{who} failed: {str(r.get('error') or r.get('result_preview') or 'no detail')[:160]}")
+            elif status == "AWAITING_INPUT":
+                findings.append(f"{who} could not run: {str(r.get('result_preview') or 'needs input')[:160]}")
+            elif str(r.get("error") or "").startswith("model fallback"):
+                findings.append(f"{who} fell back to heuristics because the model call failed")
+        slowest = max(results, key=lambda r: float(r.get("duration_ms") or 0.0), default=None)
+        slowest_text = f"{slowest.get('agent_type')} ({float(slowest.get('duration_ms') or 0.0) / 1000:.1f} s)" if slowest else None
+        healthy = failed == 0 and waiting == 0
+        spawned = int(state.get("agents_spawned") or len(results))
+        parts = [f"{completed} of {len(results)} step(s) succeeded"]
+        if failed:
+            parts.append(f"{failed} failed")
+        if waiting:
+            parts.append(f"{waiting} could not run")
+        summary = f"Supervised {spawned} agent(s): " + ", ".join(parts) + (f"; slowest was {slowest_text}" if slowest_text else "") + "."
+        report = SupervisorReport(
+            task_count=len(results),
+            completed=completed,
+            failed=failed,
+            pending=waiting + other,
+            minted_subtokens=spawned,
+            status_counts={k.lower(): names.count(k) for k in sorted(set(names)) if k},
+            summary=summary,
+            confidence=0.95 if healthy else 0.6,
+            findings=findings,
+            slowest=slowest_text,
+            healthy=healthy,
+        )
+        return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
+
 
 # ===========================================================================
 # 11. OrchestratorAgent
@@ -2441,15 +2821,19 @@ class OrchestratorReport(BaseModel):
     join_summary: str = ""
     summary: str
     confidence: float = Field(ge=0.0, le=1.0)
+    # Filled when dispatching a real plan (``state["plan"]``): step ids in
+    # execution order, grouped into waves whose steps do not depend on each other.
+    order: list[str] = Field(default_factory=list)
+    waves: list[list[str]] = Field(default_factory=list)
 
 
 class OrchestratorAgent(Agent):
-    """Fan-out → N workers → policy-join.
+    """Turns a plan into a dispatch: who runs, in which order, joined how.
 
-    This is the dispatcher layer the kernel scheduler uses when PlannerAgent
-    marks a step as ``ORCHESTRATOR: fan-out and join``.  It is deterministic
-    and declarative: it does NOT real-run the workers (scheduler's job);
-    it produces the dispatch list + join policy so scheduler can execute.
+    Given ``state["plan"]`` it sorts the steps by their dependencies into
+    waves (steps of one wave do not depend on each other) and returns the
+    execution order the runtime then follows.  Given only a goal or a worker
+    list it proposes a fan-out.  It does not run the workers itself.
     """
 
     name = "orchestrator"
@@ -2457,7 +2841,44 @@ class OrchestratorAgent(Agent):
 
     required_capabilities = (Capability(CapabilityOp.SPAWN_AGENT, "subtask:*"),)
 
+    @staticmethod
+    def _dispatch_plan(state: dict[str, Any], plan: ExecutionPlan) -> dict[str, Any]:
+        """Dependency waves for a real plan (Kahn's algorithm, ties broken by step index)."""
+        steps = sorted(plan.steps, key=lambda st: st.index)
+        known = {st.id for st in steps}
+        remaining = {st.id: {d for d in st.dependencies if d in known} for st in steps}
+        by_id = {st.id: st for st in steps}
+        waves: list[list[PlanStep]] = []
+        while remaining:
+            ready = [by_id[sid] for sid, deps in remaining.items() if not deps]
+            if not ready:
+                report = OrchestratorReport(
+                    fan_out_count=0, join_policy="all", summary="The plan has circular dependencies and cannot be dispatched.", confidence=0.0
+                )
+                return _add_result_status(state, status=TaskStatus.FAILED, report=report)
+            ready.sort(key=lambda st: st.index)
+            waves.append(ready)
+            done = {st.id for st in ready}
+            remaining = {sid: deps - done for sid, deps in remaining.items() if sid not in done}
+        order = [st for wave in waves for st in wave]
+        widest = max((len(w) for w in waves), default=0)
+        route = " → ".join(" + ".join(st.assigned_agent.value for st in wave) for wave in waves)
+        report = OrchestratorReport(
+            fan_out_count=widest,
+            dispatched_to=[st.assigned_agent.value for st in order],
+            join_policy="all",
+            join_summary="Every step must return before the answer is written; a failed step is reported, not hidden.",
+            summary=f"Dispatching {len(order)} step(s) in {len(waves)} wave(s): {route}.",
+            confidence=0.95,
+            order=[str(st.id) for st in order],
+            waves=[[str(st.id) for st in wave] for wave in waves],
+        )
+        return _add_result_status(state, status=TaskStatus.SUCCESS, report=report)
+
     def run(self, state: dict[str, Any], ctx: AgentRunContext) -> dict[str, Any]:
+        plan = state.get("plan")
+        if isinstance(plan, ExecutionPlan):
+            return self._dispatch_plan(state, plan)
         workers: list[str] = list(state.get("workers") or [])
         policy = str(state.get("join_policy") or "all").lower()
         if policy not in {"all", "any", "majority"}:

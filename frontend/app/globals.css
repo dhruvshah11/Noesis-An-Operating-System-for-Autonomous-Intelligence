@@ -70,3 +70,46 @@ body {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* ---- Agent orchestration graph ------------------------------------------ */
+@keyframes orch-flow {
+  to { stroke-dashoffset: -24; }
+}
+@keyframes orch-pulse {
+  0% { box-shadow: 0 0 0 0 rgb(var(--orch-rgb) / 0.55); }
+  70% { box-shadow: 0 0 0 14px rgb(var(--orch-rgb) / 0); }
+  100% { box-shadow: 0 0 0 0 rgb(var(--orch-rgb) / 0); }
+}
+@keyframes orch-travel {
+  0% { left: 50%; top: 50%; opacity: 0; }
+  12% { opacity: 1; }
+  88% { opacity: 1; }
+  100% { left: var(--orch-x); top: var(--orch-y); opacity: 0; }
+}
+@keyframes orch-spin {
+  to { transform: rotate(360deg); }
+}
+.orch-edge-active {
+  stroke-dasharray: 6 6;
+  animation: orch-flow 0.9s linear infinite;
+}
+.orch-node-active {
+  animation: orch-pulse 1.6s ease-out infinite;
+}
+.orch-packet {
+  animation: orch-travel 1.4s ease-in-out infinite;
+}
+.orch-halo {
+  animation: orch-spin 6s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .orch-edge-active,
+  .orch-node-active,
+  .orch-packet,
+  .orch-halo {
+    animation: none;
+  }
+  .orch-packet {
+    display: none;
+  }
+}

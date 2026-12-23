@@ -173,6 +173,27 @@ class Settings(LLMSettings, DatabaseSettings, SecuritySettings, ProviderCredenti
     # One local model on one GPU: running generations in parallel only makes
     # each slower.  Raise for hosted providers.
     max_concurrent_runs: Annotated[int, Field(ge=1, le=64)] = 1
+    # How much existing code the coding agent is shown per step (characters), and the largest
+    # existing file it may rewrite.  Raise both together with the model's context window.
+    coding_context_chars: Annotated[int, Field(ge=2000, le=400_000)] = 8000
+    coding_max_file_chars: Annotated[int, Field(ge=1000, le=200_000)] = 6000
+    # Hosts a repository may be cloned from (comma-separated; "*" = any https host).
+    repo_clone_hosts: str = "github.com,gitlab.com,bitbucket.org,codeberg.org"
+    # Refuse clones larger than this many megabytes.
+    repo_max_mb: Annotated[int, Field(ge=1, le=10_000)] = 200
+    # Folders on this machine whose repositories may be attached by path (comma-separated),
+    # for working without the internet: mount your projects there.  Empty = none.
+    repo_local_roots: str = ""
+    # Accept any local path / file:// URL (development and tests only).
+    repo_allow_local: bool = False
+    # How generated code is run: "auto" (best isolation the host allows), "namespaces"
+    # (refuse to run it without Linux namespace isolation), "limits" or "off".
+    sandbox_mode: Literal["auto", "namespaces", "limits", "off"] = "auto"
+    # Agent actions a person must approve first: comma-separated ``syscall:target[:operation]``
+    # rules with ``*`` wildcards, e.g. "tool_invoke:web_fetch,tool_invoke:files:delete".  Empty = off.
+    approval_required: str = ""
+    # No answer within this many seconds counts as a denial (kept below the tool-call timeout).
+    approval_timeout_s: Annotated[float, Field(ge=1.0, le=540.0)] = 300.0
 
     # NB: declared as ``Any`` (not ``list[str]``) so pydantic-settings EnvSource
     # skips its automatic complex-type JSON parsing attempt, which would fail on

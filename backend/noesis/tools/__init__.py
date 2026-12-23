@@ -225,6 +225,37 @@ _ALPHANUM_SAFE = set(string.ascii_letters + string.digits + "_-./")
 _SHELL_SAFE = set(string.ascii_letters + string.digits + "_-./ :@")
 
 
+def is_git_dir(part: str) -> bool:
+    """True for a path component that names git's own directory on any filesystem.
+
+    Case-insensitive filesystems (macOS, Windows) open ``.GIT`` as ``.git``,
+    and Windows also ignores trailing dots and spaces.
+    """
+    return part.rstrip(" .").casefold() == ".git"
+
+
+def git_env() -> dict[str, str]:
+    """Environment for running git on content that is not trusted.
+
+    Git executes commands named in its configuration (filters, hooks, pagers,
+    external diff).  A workspace is somebody else's content, so no
+    configuration outside the repository's own ``.git`` may be read: not a
+    ``.gitconfig`` in the workspace (which a home directory pointing there
+    would make "global"), and not the service user's.
+    """
+    return {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": "/nonexistent",
+        "XDG_CONFIG_HOME": "/nonexistent",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ATTR_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "LC_ALL": "C",
+    }
+
+
 def _is_safe_path(allow_root: Path, requested: str) -> Path:
     """Refuse any path-traversal / absolute-escape / symlinks across tools."""
     allow = allow_root.resolve()
@@ -661,7 +692,11 @@ class FilesTool(ToolPort):
                     for p in sorted(target.rglob("*"))
                     if p.is_file() and not (skip & set(p.relative_to(self._root).parts))
                 ]
-            return ToolResult(success=True, exit_code=0, stdout="\n".join(rows[:500]), structured={"count": len(rows)})
+            try:
+                limit = max(1, min(int(args.get("limit") or 500), 20_000))
+            except (TypeError, ValueError):
+                limit = 500
+            return ToolResult(success=True, exit_code=0, stdout="\n".join(rows[:limit]), structured={"count": len(rows)})
         if op == "list":
             try:
                 target = _is_safe_path(self._root, args.get("path", "."))
@@ -684,20 +719,24 @@ class FilesTool(ToolPort):
             target = _is_safe_path(self._root, rel)
         except ValueError as exc:
             return ToolResult(success=False, exit_code=13, stderr=str(exc))
+        if op in {"write", "mkdir", "delete"} and any(is_git_dir(part) for part in target.relative_to(self._root.resolve()).parts):
+            # Git runs commands named in its own files (hooks, config); an agent must not be able to plant one.
+            return ToolResult(success=False, exit_code=13, stderr="the .git directory is managed by git and cannot be changed")
         with self._lock:
             if op == "read":
                 if not target.is_file():
                     return ToolResult(success=False, exit_code=2, stderr=f"not a file: {target}")
+                raw = target.read_bytes()
                 try:
-                    data = target.read_text(encoding="utf-8")
+                    data = raw.decode("utf-8")  # no newline translation: a CRLF file stays CRLF
                 except UnicodeDecodeError:
-                    data = target.read_bytes().hex()
+                    data = raw.hex()
                 return ToolResult(success=True, exit_code=0, stdout=data)
             if op == "write":
                 content = args.get("content", "") or ""
                 content = content if isinstance(content, str) else json.dumps(content)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
+                target.write_bytes(content.encode("utf-8"))  # exactly as given: no newline translation
                 return ToolResult(
                     success=True,
                     exit_code=0,
@@ -1221,11 +1260,13 @@ class DBTool(ToolPort):
 class TestRunnerTool(ToolPort):
     """Run ``pytest`` (or one Python file) inside the workspace root.
 
+    The child runs through :mod:`noesis.tools.sandbox`: in Linux namespaces
+    (no network, own process tree, read-only filesystem outside the workspace)
+    where the host allows them, otherwise with resource limits only.
     The child process gets a scrubbed environment (no API keys or secrets
     from the server), its working directory is the workspace root, and it is
-    killed after ``timeout_s``.  This is process isolation, not a security
-    sandbox: deploy the backend in its container (as the compose files do) so
-    generated code cannot reach the host.
+    killed after ``timeout_s``.  ``SANDBOX_MODE=namespaces`` makes it refuse
+    to run generated code where namespace isolation is not available.
     """
 
     __test__ = False  # not a pytest test class despite the name
@@ -1287,21 +1328,18 @@ class TestRunnerTool(ToolPort):
             cmd = [sys.executable, str(target)]
         else:
             return ToolResult(success=False, exit_code=1, stderr=f"unknown operation {op!r}")
+        from noesis.config import get_settings
+        from noesis.tools import sandbox
+
         try:
-            proc = subprocess.run(  # fixed argv, no shell
-                cmd,
-                cwd=self._root,
-                env=self._env(),
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
+            proc, level = sandbox.run(cmd, workspace=self._root, env=self._env(), timeout=timeout, mode=get_settings().sandbox_mode)
         except subprocess.TimeoutExpired as exc:
             out = exc.stdout if isinstance(exc.stdout, str) else ""
             return ToolResult(success=False, exit_code=124, stdout=out[-self._max_out :], stderr=f"timed out after {timeout:g}s")
+        except sandbox.SandboxUnavailable as exc:
+            return ToolResult(success=False, exit_code=126, stderr=str(exc))
         # pytest exit code 5 = "no tests collected"
-        structured: dict[str, Any] = {"returncode": proc.returncode}
+        structured: dict[str, Any] = {"returncode": proc.returncode, "sandbox": level}
         if op == "pytest":
             m = re.search(r"(\d+) passed", proc.stdout)
             f = re.search(r"(\d+) failed", proc.stdout)
@@ -1319,6 +1357,85 @@ class TestRunnerTool(ToolPort):
             stderr=proc.stderr[-self._max_out :],
             structured=structured,
         )
+
+
+class GitTool(ToolPort):
+    """Read-only view of what changed in a workspace that is a git repository.
+
+    ``status`` lists changed files; ``diff`` returns the patch against
+    ``HEAD`` (new files included).  Git is always run through
+    :mod:`noesis.tools.sandbox`, because git executes commands named in a
+    repository's configuration and the repository content is not trusted.
+    """
+
+    _SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "advice.addEmptyPathspec=false")
+
+    def __init__(self, allowed_root: Path, *, timeout_s: float = 30.0, max_patch_chars: int = 200_000) -> None:
+        self._root = allowed_root.resolve()
+        self._timeout_s = timeout_s
+        self._max_patch = max_patch_chars
+        self.last_stat: dict[str, Any] = {}
+
+    @property
+    def name(self) -> str:
+        return "git"
+
+    @property
+    def description(self) -> str:
+        return "Show what changed in the repository: 'status' (changed files) or 'diff' (the patch against HEAD)."
+
+    @property
+    def parameter_schema(self) -> dict[str, Any]:
+        return {"type": "object", "required": ["operation"], "properties": {"operation": {"type": "string", "enum": ["status", "diff"]}}}
+
+    def _git(self, *args: str) -> tuple[int, str, str]:
+        from noesis.config import get_settings
+        from noesis.tools import sandbox
+
+        try:
+            proc, _level = sandbox.run(
+                ["git", *self._SAFE, *args], workspace=self._root, env=git_env(), timeout=self._timeout_s, mode=get_settings().sandbox_mode
+            )
+        except subprocess.TimeoutExpired:
+            return 124, "", f"git timed out after {self._timeout_s:g}s"
+        except (OSError, sandbox.SandboxUnavailable) as exc:
+            return 126, "", str(exc)
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def invoke(self, args: Mapping[str, Any]) -> ToolResult:
+        op = _require(args, "operation", str)
+        if op not in {"status", "diff"}:
+            return ToolResult(success=False, exit_code=1, stderr=f"unknown operation {op!r}")
+        if not (self._root / ".git").exists():
+            return ToolResult(success=False, exit_code=2, stderr="this workspace is not a git repository")
+        code, _out, err = self._git("add", "--all", "--intent-to-add", ".")  # so new files show up in the diff
+        if code != 0:
+            return ToolResult(success=False, exit_code=code, stderr=err.strip()[:500] or "git add failed")
+        code, numstat, err = self._git("diff", "--no-ext-diff", "--no-textconv", "--numstat", "HEAD")
+        if code != 0:
+            return ToolResult(success=False, exit_code=code, stderr=err.strip()[:500] or "git diff failed")
+        files: list[dict[str, Any]] = []
+        for line in numstat.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3:
+                added, removed, path = parts
+                files.append({"path": path, "added": int(added) if added.isdigit() else 0, "removed": int(removed) if removed.isdigit() else 0})
+        stat = {
+            "files_changed": len(files),
+            "insertions": sum(f["added"] for f in files),
+            "deletions": sum(f["removed"] for f in files),
+            "files": files,
+        }
+        self.last_stat = stat
+        if op == "status":
+            listing = "\n".join(f"{f['path']} (+{f['added']} -{f['removed']})" for f in files) or "no changes"
+            return ToolResult(success=True, stdout=listing, structured=stat)
+        # --binary: without it a binary file makes the whole patch unusable for `git apply`.
+        code, patch, err = self._git("diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD")
+        if code != 0:
+            return ToolResult(success=False, exit_code=code, stderr=err.strip()[:500] or "git diff failed")
+        truncated = len(patch) > self._max_patch
+        return ToolResult(success=True, stdout=patch[: self._max_patch], structured={**stat, "truncated": truncated})
 
 
 class WebFetchTool(ToolPort):
@@ -1399,6 +1516,7 @@ __all__ = [
     "EmailTool",
     "FilesTool",
     "GitHubTool",
+    "GitTool",
     "PythonSandboxTool",
     "ShellTool",
     "TestRunnerTool",
@@ -1408,4 +1526,6 @@ __all__ = [
     "ToolResult",
     "WeatherTool",
     "WebFetchTool",
+    "git_env",
+    "is_git_dir",
 ]

@@ -28,7 +28,7 @@ The script:
    | Orin NX | 16 GB | `qwen2.5-coder:7b` |
    | AGX Orin | 32/64 GB | `qwen2.5-coder:14b` |
 
-3. Writes `.env` with a random `SECRET_KEY` (mode 600). Edit it to set `ADMIN_EMAIL` / `ADMIN_PASSWORD` for an unattended admin, otherwise the first browser visit creates the admin account.
+3. Writes `.env` with a random `SECRET_KEY` (mode 600). Edit it to set `ADMIN_EMAIL` / `ADMIN_PASSWORD` for an unattended first account, otherwise the first browser visit creates the account.
 4. Installs Ollama with the official installer (it supports JetPack 5 and 6), starts it, and pulls the chat model and `nomic-embed-text`.
 5. Builds and starts the API (port 8000) and dashboard (port 3000), then prints the URL.
 

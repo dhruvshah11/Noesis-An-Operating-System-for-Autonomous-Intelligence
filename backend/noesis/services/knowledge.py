@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
@@ -42,6 +43,7 @@ log = get_logger(__name__)
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 EMBED_BATCH = 16
 EMBED_TIMEOUT_S = 120.0
+QUERY_CACHE_SIZE = 256
 
 
 def _uuid(raw: str | UUID | None) -> UUID | None:
@@ -69,11 +71,31 @@ class KnowledgeService:
         self._embedder = embedder
         self._chunker = chunker or Chunker(chars_per_chunk=1000, overlap_chars=150)
         self._parsers = ParserRegistry()
+        # Query vectors by (model, text).  One question is embedded by several
+        # callers (memory recall, document grounding, the research agent), and
+        # on a small board each embedding is a round trip to the model server.
+        self._query_vectors: OrderedDict[tuple[str | None, str], list[float]] = OrderedDict()
 
     # -- embeddings ---------------------------------------------------------
 
     def set_embedder(self, embedder: Any) -> None:
         self._embedder = embedder
+        self._query_vectors.clear()
+
+    async def _embed_query(self, query: str) -> list[float] | None:
+        """Vector for a search query, remembered for the most recent ``QUERY_CACHE_SIZE`` queries."""
+        key = (self.embedding_model, query)
+        hit = self._query_vectors.get(key)
+        if hit is not None:
+            self._query_vectors.move_to_end(key)
+            return hit
+        vectors = await self._embed([query])
+        if not vectors:
+            return None
+        self._query_vectors[key] = vectors[0]
+        while len(self._query_vectors) > QUERY_CACHE_SIZE:
+            self._query_vectors.popitem(last=False)
+        return vectors[0]
 
     @property
     def embedding_model(self) -> str | None:
@@ -255,12 +277,12 @@ class KnowledgeService:
             store.add_document(ParsedDocument(document_id=doc_id), frags)
         hybrid = HybridSearch(store)
         if frag_vec:
-            qvec = await self._embed([query])
+            qvec = await self._embed_query(query)
             if qvec:
                 frags_by_id = {f.fragment_id: f for fs in by_doc.values() for f in fs}
 
                 def vector_search(_q: str, top_k: int) -> list[tuple[Fragment, float]]:
-                    scored = sorted(((fid, _cosine(qvec[0], v)) for fid, v in frag_vec.items()), key=lambda x: x[1], reverse=True)
+                    scored = sorted(((fid, _cosine(qvec, v)) for fid, v in frag_vec.items()), key=lambda x: x[1], reverse=True)
                     return [(frags_by_id[fid], sc) for fid, sc in scored[:top_k] if sc > 0.0]
 
                 hybrid.set_vector_search(vector_search)
@@ -390,12 +412,12 @@ class KnowledgeService:
             if meta.get("embedding") and meta.get("embedding_model") == self.embedding_model:
                 vecs[m.id] = meta["embedding"]
         if vecs:
-            qvec = await self._embed([query])
+            qvec = await self._embed_query(query)
             if qvec:
                 by_id = {f.fragment_id: f for f in frags}
 
                 def vector_search(_q: str, top_k: int) -> list[tuple[Fragment, float]]:
-                    scored = sorted(((mid, _cosine(qvec[0], v)) for mid, v in vecs.items()), key=lambda x: x[1], reverse=True)
+                    scored = sorted(((mid, _cosine(qvec, v)) for mid, v in vecs.items()), key=lambda x: x[1], reverse=True)
                     return [(by_id[mid], sc) for mid, sc in scored[:top_k] if sc > 0.0]
 
                 hybrid.set_vector_search(vector_search)

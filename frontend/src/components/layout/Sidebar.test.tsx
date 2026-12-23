@@ -6,7 +6,7 @@ import { Sidebar } from "@/components/layout/Sidebar";
 vi.mock("@/lib/auth", () => ({
   useAuth: () => ({
     phase: "authenticated",
-    user: { sub: "u1", email: "ada.lovelace@example.com", full_name: "Ada Lovelace", is_admin: true, roles: ["admin", "user"] },
+    user: { sub: "u1", email: "ada.lovelace@example.com", full_name: "Ada Lovelace", roles: ["user"] },
     status: { auth_mode: "required", registration_open: false, has_users: true },
     logout: vi.fn(),
   }),
@@ -15,7 +15,7 @@ vi.mock("@/lib/auth", () => ({
 describe("<Sidebar /> layout (navigation)", () => {
   it("renders every navigation item", () => {
     render(<Sidebar />);
-    ["Dashboard", "Chat", "Runs", "Agents", "Documents", "Memory", "Observability", "Benchmarks", "Settings"].forEach((label) => {
+    ["Dashboard", "Chat", "Runs", "Agents", "Documents", "Memory", "Observability", "Audit log", "Benchmarks", "Settings"].forEach((label) => {
       expect(screen.getByText(label)).toBeTruthy();
     });
   });
@@ -30,7 +30,7 @@ describe("<Sidebar /> layout (navigation)", () => {
   it("shows the signed-in user and their initials", () => {
     render(<Sidebar />);
     expect(screen.getByText("Ada Lovelace")).toBeTruthy();
-    expect(screen.getByText("Administrator")).toBeTruthy();
+    expect(screen.getByText("ada.lovelace@example.com")).toBeTruthy();
     expect(screen.getByText("AL")).toBeTruthy();
     expect(screen.getByLabelText("Sign out")).toBeTruthy();
   });

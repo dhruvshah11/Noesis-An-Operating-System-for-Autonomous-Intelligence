@@ -756,6 +756,41 @@ plugins_app = Typer(
     help="Plugin sub-system: list / verify / load / unload.",
     no_args_is_help=True,
 )
+
+
+@app.command("code")
+def code(
+    goal: str = typer.Argument(..., help='What to do, in plain words, e.g. "fix the failing date parser and add a test".'),
+    server: str = Option("", "--server", envvar="NOESIS_URL", help="Address of the Noesis API [default: http://localhost:8000]."),
+    key: str = Option("", "--key", envvar="NOESIS_API_KEY", help="A full-access API key from Settings → API keys."),
+    repo: Path = Option(Path(), "--repo", help="A folder inside the git repository to work on."),
+    apply: bool = Option(True, "--apply/--no-apply", help="Apply the patch to the working tree, or only save it."),
+    yes: bool = Option(False, "--yes", "-y", help="Apply without asking."),
+) -> None:
+    """Have the agents work on this repository and apply their tested patch.
+
+    Run it inside a git repository while Noesis is running.  The project is
+    sent to the server as a zip, the agents change it and run its tests
+    there, and the result comes back as a patch.  Nothing is committed.
+    """
+    from noesis import client_cli
+
+    try:
+        status = client_cli.run(
+            goal,
+            server=server or client_cli.default_server(),
+            key=key or None,
+            start=repo,
+            apply=apply,
+            say=typer.echo,
+            confirm=(lambda _q: True) if yes else (lambda q: typer.confirm(q, default=True)),
+        )
+    except client_cli.CodeError as exc:
+        typer.secho(f"noesis code: {exc}", err=True, fg=typer.colors.RED)
+        raise Exit(code=2) from None
+    raise Exit(code=status)
+
+
 app.add_typer(plugins_app)
 
 

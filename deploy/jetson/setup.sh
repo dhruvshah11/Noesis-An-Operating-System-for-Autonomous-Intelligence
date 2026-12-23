@@ -83,7 +83,7 @@ ALLOW_REGISTRATION=false
 # already listens on 8000 / 3000, then re-run ./setup.sh.
 API_PORT=8000
 WEB_PORT=3000
-# Optional unattended admin (otherwise the first browser visit creates it):
+# Optional: create the first account unattended (otherwise the first browser visit creates it):
 ADMIN_EMAIL=
 ADMIN_PASSWORD=
 ENV

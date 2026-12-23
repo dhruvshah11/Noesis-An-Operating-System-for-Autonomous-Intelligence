@@ -123,6 +123,7 @@ async def readyz(request_id: RequestID, request: Request) -> Any:
             "detail": llm.get("reason", ""),
             "model": llm.get("model"),
         },
+        "sandbox": await asyncio.to_thread(_sandbox_check),
     }
     overall: Status = "pass" if sql.status == "pass" else "fail"
     payload = {"status": overall, "checks": checks}
@@ -132,6 +133,19 @@ async def readyz(request_id: RequestID, request: Request) -> Any:
 
     body = err_envelope("SQL database is unavailable", request_id=request_id, meta=payload)
     return JSONResponse(status_code=503, content=body.model_dump(mode="json"))
+
+
+def _sandbox_check() -> dict[str, Any]:
+    """How generated code is isolated on this host (probed once, then cached)."""
+    from noesis.config import get_settings
+    from noesis.tools import sandbox
+
+    try:
+        current = sandbox.effective(get_settings().sandbox_mode)
+    except sandbox.SandboxUnavailable as exc:
+        return {"name": "sandbox", "status": "fail", "required": False, "level": "unavailable", "detail": str(exc)}
+    detail = current.detail + (f" ({current.reason})" if current.reason else "")
+    return {"name": "sandbox", "status": "pass" if current.isolated else "degraded", "required": False, "level": current.level, "detail": detail}
 
 
 @router.get("", response_model=APIEnvelope[dict])

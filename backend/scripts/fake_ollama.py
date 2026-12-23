@@ -20,11 +20,13 @@ import hashlib
 import json
 import math
 import re
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 CHAT_MODEL = "fake-coder"
 EMBED_MODEL = "fake-embed"
+CHAT_DELAY_S = 0.0  # set with --delay
 DIMS = 768
 
 MODULE = '''"""Small arithmetic helpers."""
@@ -94,6 +96,15 @@ def _respond(system: str, prompt: str) -> str:
             "- `add(a, b)` returns `a + b`\n- `mean(values)` divides the sum by the count and raises `ValueError` when empty\n\n"
             "_No external sources were consulted (scripted demo model)._"
         )
+    if "you are noesis, a helpful assistant" in s:  # grounded chat (OpenAI-compatible endpoint, MCP "ask")
+        first = re.search(r"\[1\] ([^\n]*)\n(.+?)(?:\n\n\[2\]|\Z)", system, re.S)
+        if first:
+            snippet = first.group(2).strip()[:300].replace("\n", " ")
+            return f"According to {first.group(1).strip()}: {snippet} [1]"
+        remembered = re.search(r"What you remember about this user:\n- ([^\n]+)", system)
+        if remembered:
+            return f"From what I remember: {remembered.group(1).strip()}"
+        return f"(scripted demo model) You said: {prompt[:200]}"
     if "using only the passages" in s:
         first = re.search(r"\[1\][^\n]*\n(.+?)(?:\n\n\[2\]|\Z)", prompt, re.S)
         snippet = (first.group(1).strip()[:300] if first else "the passages do not answer this").replace("\n", " ")
@@ -155,6 +166,19 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _ndjson(self, text: str, model: str) -> None:
+        """Ollama's streaming format: one JSON object per line, a few words each."""
+        words = re.findall(r"\S+\s*", text) or [""]
+        groups = ["".join(words[i : i + 3]) for i in range(0, len(words), 3)]
+        lines: list[dict[str, Any]] = [{"model": model, "message": {"role": "assistant", "content": g}, "done": False} for g in groups]
+        lines.append({"model": model, "message": {"role": "assistant", "content": ""}, "done": True, "eval_count": max(1, len(text) // 4)})
+        raw = "".join(json.dumps(line) + "\n" for line in lines).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
     def do_GET(self) -> None:
         if self.path.startswith("/api/tags"):
             self._json({"models": [{"name": f"{CHAT_MODEL}:latest"}, {"name": f"{EMBED_MODEL}:latest"}]})
@@ -165,10 +189,15 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
         if self.path.startswith("/api/chat"):
+            if CHAT_DELAY_S > 0:  # lets a demo show the agents at work
+                time.sleep(CHAT_DELAY_S)
             msgs = body.get("messages") or []
             system = next((m.get("content", "") for m in msgs if m.get("role") == "system"), "")
             prompt = next((m.get("content", "") for m in reversed(msgs) if m.get("role") == "user"), "")
             text = _respond(system, prompt)
+            if body.get("stream"):
+                self._ndjson(text, str(body.get("model", CHAT_MODEL)))
+                return
             self._json(
                 {
                     "model": body.get("model", CHAT_MODEL),
@@ -188,7 +217,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=11434)
+    ap.add_argument("--delay", type=float, default=0.0, help="Seconds to wait before each chat reply (to watch a run unfold).")
     args = ap.parse_args()
+    global CHAT_DELAY_S
+    CHAT_DELAY_S = max(0.0, args.delay)
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"fake_ollama listening on http://{args.host}:{args.port} (models: {CHAT_MODEL}, {EMBED_MODEL})", flush=True)
     server.serve_forever()
