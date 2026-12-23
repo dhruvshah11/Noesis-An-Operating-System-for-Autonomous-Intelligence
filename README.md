@@ -222,6 +222,8 @@ Inside Docker the default is `limits`, because Docker's default seccomp profile 
 
 With `ALLOW_REGISTRATION=false` (the default) only the first account can register. After that, an administrator adds people in **Settings → People**: create an account with an initial password, make someone an administrator, or disable an account. Disabling takes effect at once for that person's sessions and API keys. You cannot disable or demote your own account, so there is always an administrator left.
 
+<img src="docs/assets/people.png" alt="The People card in Settings: three accounts with their roles, buttons to make someone an administrator or disable them, a Download backup button, and a form to add a person" width="520">
+
 **Download backup** on the same card gives a consistent copy of the SQLite database (accounts, conversations, runs, memory, audit log), taken with SQLite's online backup while the server keeps running. To restore, stop Noesis and put the file where `DATABASE_URL` points. Uploaded workspaces under `WORKSPACE_ROOT` are files on disk and are not in this backup.
 
 Both are for a signed-in administrator only; an API key cannot do either. Every account change and backup download is written to the audit log.
