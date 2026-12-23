@@ -342,3 +342,23 @@ export interface AuditVerification {
   readonly reason: string | null;
   readonly verified_at: string;
 }
+
+/** An agent action waiting for a person's decision (approval gates). */
+export interface ApprovalRequest {
+  readonly id: string;
+  readonly user_id: string;
+  /** "session" or "api_key:<prefix>": how the run that asks was started. */
+  readonly actor: string;
+  readonly run_id: string | null;
+  readonly agent_id: string;
+  readonly agent_type: string;
+  readonly syscall: string;
+  readonly target: string;
+  readonly operation: string | null;
+  readonly summary: string;
+  /** What the agent wants to do, as JSON text (may be cut short). */
+  readonly arguments: string;
+  readonly status: "pending" | "approved" | "denied" | "expired";
+  readonly created_at: string;
+  readonly expires_in_s: number;
+}

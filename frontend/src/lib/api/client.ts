@@ -3,6 +3,7 @@ import { apiUrl, getAccessToken, HttpError, requestEnvelope, requestJson } from 
 import type {
   AgentInfo,
   ApiKey,
+  ApprovalRequest,
   AuditEntry,
   AuditSummary,
   AuditVerification,
@@ -44,6 +45,14 @@ export const api = {
   createApiKey: (name: string, scopes: string[] | null = null, expiresInDays: number | null = null) =>
     requestJson<ApiKey>("/v1/auth/api-keys", json({ name, scopes, expires_in_days: expiresInDays })),
   revokeApiKey: (id: string) => requestJson<{ revoked: boolean }>(`/v1/auth/api-keys/${id}`, { method: "DELETE" }),
+
+  // -- approval gates ---------------------------------------------------------
+  listApprovals: async (): Promise<{ enabled: boolean; rules: string[]; pending: ApprovalRequest[] }> => {
+    const env = await requestEnvelope<ApprovalRequest[]>("/v1/approvals", { silent: true });
+    const meta = env.meta as { enabled?: boolean; rules?: string[] } | undefined;
+    return { enabled: Boolean(meta?.enabled), rules: meta?.rules ?? [], pending: env.data ?? [] };
+  },
+  decideApproval: (id: string, approve: boolean) => requestJson<ApprovalRequest>(`/v1/approvals/${id}`, json({ approve })),
 
   // -- audit log --------------------------------------------------------------
   listAudit: async (opts: { everyone?: boolean; outcome?: string | undefined; beforeSeq?: number; limit?: number } = {}) => {

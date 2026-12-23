@@ -179,6 +179,20 @@ class RunManager:
             await asyncio.wait_for(asyncio.shield(record.task), timeout=timeout_s)
         return record
 
+    async def on_approval(self, approval: Any) -> None:
+        """Tell a run's listeners that one of its agents is waiting for (or got) a person's decision."""
+        try:
+            record = self._records.get(UUID(str(approval.run_id))) if approval.run_id else None
+        except ValueError:
+            record = None
+        if record is None or record.status in TERMINAL:
+            return
+        pending = approval.status == "pending"
+        await self._publish(
+            record, {"type": "approval_required" if pending else "approval_resolved", "run_id": str(record.run_id), "approval": approval.to_dict()}
+        )
+        record.current_step = f"waiting for approval: {approval.summary}" if pending else None
+
     # -- persistence -------------------------------------------------------
 
     MAX_RESUMES = 2

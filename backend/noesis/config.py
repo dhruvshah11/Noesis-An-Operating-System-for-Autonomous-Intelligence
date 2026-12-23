@@ -173,6 +173,11 @@ class Settings(LLMSettings, DatabaseSettings, SecuritySettings, ProviderCredenti
     # One local model on one GPU: running generations in parallel only makes
     # each slower.  Raise for hosted providers.
     max_concurrent_runs: Annotated[int, Field(ge=1, le=64)] = 1
+    # Agent actions a person must approve first: comma-separated ``syscall:target[:operation]``
+    # rules with ``*`` wildcards, e.g. "tool_invoke:web_fetch,tool_invoke:files:delete".  Empty = off.
+    approval_required: str = ""
+    # No answer within this many seconds counts as a denial (kept below the tool-call timeout).
+    approval_timeout_s: Annotated[float, Field(ge=1.0, le=540.0)] = 300.0
 
     # NB: declared as ``Any`` (not ``list[str]``) so pydantic-settings EnvSource
     # skips its automatic complex-type JSON parsing attempt, which would fail on

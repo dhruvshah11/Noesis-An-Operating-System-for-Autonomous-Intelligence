@@ -221,6 +221,7 @@ class Kernel:
         self._tool_dispatch: dict[str, Callable[..., Awaitable[Any]]] = {}
         self._span_records: list[dict[str, Any]] = []
         self._audit_sink: Callable[[dict[str, Any]], None] | None = None
+        self._approval_gate: Any = None
         self._lock = asyncio.Lock()
         self._started_at: datetime | None = None
         # Hooks for syscall handlers (populated via plugins / kernel boot).
@@ -438,6 +439,31 @@ class Kernel:
             )
             self._record_span(res, denied=True, handle=handle, target=target)
             return res
+
+        # A capability says the agent *may* do this; some actions also need a person to agree first.
+        gate = self._approval_gate
+        if gate is not None and gate.enabled:
+            refusal = await gate.check(
+                state=ctx.state,
+                agent_id=ctx.agent_id,
+                agent_type=ctx.agent_type,
+                run_id=str(ctx.run_id),
+                syscall=call.value,
+                target=target,
+                payload=payload or {},
+            )
+            if refusal is not None:
+                res = SysCallResult(
+                    syscall=call,
+                    success=False,
+                    error=refusal,
+                    latency_ms=round((time.perf_counter() - started) * 1000, 3),
+                    trace_id=trace_id,
+                    span_id=span_id,
+                    denied=True,
+                )
+                self._record_span(res, denied=True, handle=handle, target=target)
+                return res
 
         # Dispatch to the registered handler.
         handler = self._handlers.get(call)
@@ -932,6 +958,10 @@ class Kernel:
         ]
         for p in well_known:
             self.register_model_profile(p)
+
+    def set_approval_gate(self, gate: Any) -> None:
+        """Ask a person before syscalls that match the gate's rules (see ``noesis.services.approvals``)."""
+        self._approval_gate = gate
 
     def set_audit_sink(self, sink: Callable[[dict[str, Any]], None] | None) -> None:
         """Send every syscall span, with the acting user, to a durable log.

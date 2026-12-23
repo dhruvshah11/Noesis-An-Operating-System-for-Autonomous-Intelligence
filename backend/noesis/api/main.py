@@ -134,6 +134,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         max_concurrent=settings.max_concurrent_runs,
         run_timeout_s=settings.run_timeout_s,
     )
+    # Approval gates: the kernel asks a person before the actions the operator listed.
+    from noesis.services.approvals import ApprovalGate, parse_rules
+
+    app.state.approvals = ApprovalGate(parse_rules(settings.approval_required), settings.approval_timeout_s)
+    app.state.approvals.add_listener(app.state.runs.on_approval)
+    kernel.set_approval_gate(app.state.approvals)
     # Bring back recent runs and continue any that a restart interrupted.
     await app.state.runs.restore()
 

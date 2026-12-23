@@ -18,6 +18,7 @@ from noesis.api.auth import current_user, require_scope
 from noesis.api.routes.health import router as health_router
 from noesis.api.routes.kernel import router as kernel_router
 from noesis.api.routes.openai_compat import router as openai_router
+from noesis.api.routes.v1_approvals import router as approvals_router
 from noesis.api.routes.v1_audit import router as audit_router
 from noesis.api.routes.v1_keys import router as keys_router
 from noesis.api.routes.v1_m3 import auth_router, observability_router
@@ -45,6 +46,7 @@ router.include_router(kernel_router, dependencies=_full)
 router.include_router(m5_router, dependencies=_full)
 router.include_router(runs_router, dependencies=_runs)
 router.include_router(audit_router, dependencies=_full)
+router.include_router(approvals_router, dependencies=_full)
 router.include_router(openai_router, dependencies=_authed)  # scope per model, checked in the route
 
 __all__ = ["router"]
