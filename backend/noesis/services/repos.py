@@ -33,6 +33,22 @@ def allowed_hosts(settings: Settings) -> list[str]:
     return [h.strip().lower() for h in settings.repo_clone_hosts.split(",") if h.strip()]
 
 
+def local_roots(settings: Settings) -> list[str]:
+    return [r.strip() for r in settings.repo_local_roots.split(",") if r.strip()]
+
+
+def _inside_local_roots(path: Path, settings: Settings) -> bool:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    for root in local_roots(settings):
+        base = Path(root).expanduser().resolve()
+        if resolved == base or base in resolved.parents:
+            return True
+    return False
+
+
 def validate_source(url: str, settings: Settings | None = None) -> tuple[str, bool]:
     """Check a clone source.  Returns ``(source, is_local)`` or raises :class:`RepoError`."""
     settings = settings or get_settings()
@@ -41,12 +57,14 @@ def validate_source(url: str, settings: Settings | None = None) -> tuple[str, bo
         raise RepoError("that is not a repository address")
     parts = urlsplit(url)
     if parts.scheme in {"", "file"}:
-        if not settings.repo_allow_local:
-            raise RepoError("only https:// repository addresses are accepted")
-        path = Path(parts.path if parts.scheme == "file" else url)
+        path = Path(parts.path if parts.scheme == "file" else url).expanduser()
+        if not settings.repo_allow_local and not _inside_local_roots(path, settings):
+            roots = ", ".join(local_roots(settings))
+            hint = f"a folder under {roots}" if roots else "none are configured here (REPO_LOCAL_ROOTS)"
+            raise RepoError(f"only https:// addresses and local folders the operator allowed are accepted; allowed local folders: {hint}")
         if not (path / ".git").exists() and not (path / "HEAD").exists():
             raise RepoError("there is no git repository at that path")
-        return str(path), True
+        return str(path.resolve()), True
     if parts.scheme != "https":
         raise RepoError("only https:// repository addresses are accepted")
     if parts.username or parts.password:
@@ -113,6 +131,73 @@ def clone(url: str, dest: Path, *, ref: str | None = None, settings: Settings | 
     log.info("repos.cloned", dest=dest.name, size_mb=round(size, 1))
 
 
+MAX_ARCHIVE_FILES = 20_000
+
+
+def import_archive(archive: Path, dest: Path, *, label: str, settings: Settings | None = None) -> None:
+    """Turn an uploaded zip of a project into a repository in the empty directory ``dest`` (blocking).
+
+    For working without the internet.  The archive is unpacked defensively
+    (no absolute paths, no ``..``, no links, size and file-count limits), any
+    ``.git`` it carries is left out, and a fresh repository with one commit is
+    created so later changes can be shown as a patch.
+    """
+    import stat
+    import zipfile
+
+    settings = settings or get_settings()
+    limit = settings.repo_max_mb * 1024 * 1024
+    try:
+        zf = zipfile.ZipFile(archive)
+    except (zipfile.BadZipFile, OSError):
+        raise RepoError("that file is not a zip archive") from None
+    with zf:
+        members = [m for m in zf.infolist() if not m.is_dir()]
+        if len(members) > MAX_ARCHIVE_FILES:
+            raise RepoError(f"the archive has {len(members)} files; the limit is {MAX_ARCHIVE_FILES}")
+        if sum(m.file_size for m in members) > limit:
+            raise RepoError(f"the archive unpacks to more than {settings.repo_max_mb} MB (REPO_MAX_MB)")
+        names = [m.filename.replace("\\", "/") for m in members]
+        tops = {n.split("/", 1)[0] for n in names}
+        # "project-main/..." as produced by download buttons: drop the single top folder.
+        strip = f"{next(iter(tops))}/" if len(tops) == 1 and all("/" in n for n in names) else ""
+        dest.mkdir(parents=True, exist_ok=True)
+        root = dest.resolve()
+        kept = 0
+        for member, name in zip(members, names, strict=True):
+            rel = name[len(strip) :] if strip else name
+            parts = [p for p in rel.split("/") if p]
+            if not parts or ".git" in parts:
+                continue
+            if rel.startswith("/") or ".." in parts or stat.S_ISLNK(member.external_attr >> 16):
+                shutil.rmtree(dest, ignore_errors=True)
+                raise RepoError(f"the archive contains an entry that is not allowed: {name[:120]}")
+            target = (root / Path(*parts)).resolve()
+            if root not in target.parents:
+                shutil.rmtree(dest, ignore_errors=True)
+                raise RepoError(f"the archive contains an entry that is not allowed: {name[:120]}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member) as src, target.open("wb") as out:
+                shutil.copyfileobj(src, out)
+            kept += 1
+    if kept == 0:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise RepoError("the archive has no files")
+    git = GitTool(dest)
+    steps = (
+        ("init", "--quiet", "--initial-branch=main"),
+        ("config", "noesis.source", f"uploaded: {label[:120]}"),
+        ("add", "--all"),
+        ("-c", "user.name=Noesis", "-c", "user.email=noesis@localhost", "commit", "--quiet", "--message", f"Imported {label[:120]}"),
+    )
+    for args in steps:
+        code, _out, err = git._git(*args)
+        if code != 0:
+            shutil.rmtree(dest, ignore_errors=True)
+            raise RepoError(f"could not prepare the project: {(err.strip().splitlines() or ['git failed'])[-1][:200]}")
+    log.info("repos.imported", dest=dest.name, files=kept)
+
+
 def describe(workspace: Path) -> dict[str, Any]:
     """What is attached to a workspace and what has changed in it (blocking: runs git in the sandbox)."""
     if not (workspace / ".git").exists():
@@ -121,6 +206,8 @@ def describe(workspace: Path) -> dict[str, Any]:
     _c1, head, _e1 = git._git("rev-parse", "HEAD")
     _c2, branch, _e2 = git._git("rev-parse", "--abbrev-ref", "HEAD")
     _c3, origin, _e3 = git._git("config", "--get", "remote.origin.url")
+    if not origin.strip():
+        _c4, origin, _e4 = git._git("config", "--get", "noesis.source")
     status = git.invoke({"operation": "status"})
     stat = status.structured if status.success else {"files_changed": 0, "insertions": 0, "deletions": 0, "files": []}
     return {"attached": True, "url": origin.strip().removeprefix("file://"), "branch": branch.strip(), "head": head.strip(), **stat}
@@ -134,4 +221,4 @@ def patch(workspace: Path) -> str:
     return result.stdout
 
 
-__all__ = ["RepoError", "allowed_hosts", "clone", "describe", "patch", "validate_source"]
+__all__ = ["RepoError", "allowed_hosts", "clone", "describe", "import_archive", "local_roots", "patch", "validate_source"]

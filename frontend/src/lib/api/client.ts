@@ -48,9 +48,19 @@ export const api = {
   revokeApiKey: (id: string) => requestJson<{ revoked: boolean }>(`/v1/auth/api-keys/${id}`, { method: "DELETE" }),
 
   // -- repository work ---------------------------------------------------------
-  getRepository: async (conversationId: string): Promise<{ info: RepositoryInfo; allowedHosts: string[] }> => {
+  getRepository: async (conversationId: string): Promise<{ info: RepositoryInfo; allowedHosts: string[]; localRoots: string[] }> => {
     const env = await requestEnvelope<RepositoryInfo>(`/v1/conversations/${conversationId}/repository`, { silent: true });
-    return { info: env.data ?? { attached: false }, allowedHosts: (env.meta?.allowed_hosts as string[] | undefined) ?? [] };
+    return {
+      info: env.data ?? { attached: false },
+      allowedHosts: (env.meta?.allowed_hosts as string[] | undefined) ?? [],
+      localRoots: (env.meta?.local_roots as string[] | undefined) ?? [],
+    };
+  },
+  /** Work on a project without the internet: send it as a zip. */
+  uploadRepository: (conversationId: string, file: File, replace = false) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return requestJson<RepositoryInfo>(`/v1/conversations/${conversationId}/repository/upload${replace ? "?replace=true" : ""}`, { method: "POST", body: fd, silent: true });
   },
   attachRepository: (conversationId: string, url: string, ref: string | null, replace = false) =>
     requestJson<RepositoryInfo>(`/v1/conversations/${conversationId}/repository`, { ...json({ url, ref, replace }), silent: true }),

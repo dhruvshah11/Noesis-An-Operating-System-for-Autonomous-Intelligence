@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DiffView, lineKind } from "@/components/runs/DiffView";
 import { RepositoryCard, shortRepo } from "@/components/runs/RepositoryCard";
 
-const mocks = vi.hoisted(() => ({ getRepository: vi.fn(), attachRepository: vi.fn(), detachRepository: vi.fn(), repositoryPatch: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getRepository: vi.fn(), attachRepository: vi.fn(), detachRepository: vi.fn(), repositoryPatch: vi.fn(), uploadRepository: vi.fn() }));
 vi.mock("@/lib/api/client", () => ({ api: mocks }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -33,7 +33,8 @@ function renderCard(running = false): void {
 
 describe("<RepositoryCard />", () => {
   beforeEach(() => {
-    mocks.getRepository.mockReset().mockResolvedValue({ info: { attached: false }, allowedHosts: ["github.com", "gitlab.com"] });
+    mocks.getRepository.mockReset().mockResolvedValue({ info: { attached: false }, allowedHosts: ["github.com", "gitlab.com"], localRoots: ["/repos"] });
+    mocks.uploadRepository.mockReset().mockResolvedValue({ attached: true, url: "uploaded: shop.zip", branch: "main", head: "abc", files_changed: 0, files: [] });
     mocks.attachRepository.mockReset().mockResolvedValue({ ...ATTACHED, files_changed: 0, files: [] });
     mocks.detachRepository.mockReset().mockResolvedValue({ attached: false });
   });
@@ -50,8 +51,23 @@ describe("<RepositoryCard />", () => {
     await waitFor(() => expect(mocks.attachRepository).toHaveBeenCalledWith("c1", "https://github.com/acme/shop", "develop", false));
   });
 
+  it("takes a project as a zip for working offline, and names the allowed local folders", async () => {
+    renderCard();
+    const input = await screen.findByLabelText<HTMLInputElement>("Project zip file");
+    expect(screen.getByText("Or type the path of a folder on the server under: /repos.")).toBeTruthy();
+    const file = new File(["zip-bytes"], "shop.zip", { type: "application/zip" });
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(mocks.uploadRepository).toHaveBeenCalledWith("c1", file, false));
+  });
+
+  it("shows an uploaded project by its file name", async () => {
+    mocks.getRepository.mockResolvedValue({ info: { ...ATTACHED, url: "uploaded: shop.zip" }, allowedHosts: [], localRoots: [] });
+    renderCard();
+    expect(await screen.findByText("uploaded: shop.zip")).toBeTruthy();
+  });
+
   it("shows what changed and lets the patch be downloaded", async () => {
-    mocks.getRepository.mockResolvedValue({ info: ATTACHED, allowedHosts: [] });
+    mocks.getRepository.mockResolvedValue({ info: ATTACHED, allowedHosts: [], localRoots: [] });
     renderCard();
     expect(await screen.findByText("github.com/acme/shop")).toBeTruthy();
     expect(screen.getByText("01234567")).toBeTruthy();
@@ -63,7 +79,7 @@ describe("<RepositoryCard />", () => {
   });
 
   it("removes the repository only after confirmation and never during a run", async () => {
-    mocks.getRepository.mockResolvedValue({ info: ATTACHED, allowedHosts: [] });
+    mocks.getRepository.mockResolvedValue({ info: ATTACHED, allowedHosts: [], localRoots: [] });
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
     renderCard();
     const remove = await screen.findByRole("button", { name: "Remove the repository from this conversation" });

@@ -33,14 +33,23 @@ Rules:
 - Default to Python 3.12 with only the standard library unless the task says otherwise.
 - For Python code, also write pytest tests in tests/test_<module>.py that import the module by its path.
 - Keep each file focused; do not rewrite files you were not asked to change.
-Reply with ONLY this JSON:
-{"summary": "<what you did>", "files": [{"path": "<relative path>", "content": "<full file text>"}]}"""
+- To change part of an existing file, use "edits": "find" is text copied EXACTLY from the file (whole lines, enough of them
+  that it occurs only once) and "replace" is what goes in its place. Use "edits" for any file you were shown only in excerpts.
+- Use "files" for new files and for files you were shown in full.
+Reply with ONLY this JSON ("files" and "edits" may each be empty, not both):
+{"summary": "<what you did>", "files": [{"path": "<relative path>", "content": "<full file text>"}],
+ "edits": [{"path": "<relative path>", "find": "<exact existing text>", "replace": "<new text>"}]}"""
 
-CODING_REPAIR_SUFFIX = """The tests failed. Fix the code (or the tests if the tests are wrong) and return the corrected files.
-Reply with ONLY the same JSON shape: {"summary": "...", "files": [{"path": "...", "content": "..."}]}"""
+CODING_REPAIR_SUFFIX = """The tests failed. Fix the code (or the tests if the tests are wrong) and return the corrections.
+Reply with ONLY the same JSON shape: {"summary": "...", "files": [...], "edits": [...]}"""
+
+CODING_EDIT_RETRY_SUFFIX = """Some edits could not be applied. Send them again with "find" text copied exactly from the file.
+Reply with ONLY the same JSON shape: {"summary": "...", "files": [...], "edits": [...]}"""
 
 REFLECTION_SYSTEM = """You are the reflection agent of Noesis. Review the work produced for the goal.
 Look for: incorrect statements, unmet parts of the goal, failing tools/tests, unsupported claims, contradictions.
+When a git diff is given, review it as a code reviewer would: bugs it introduces, behaviour the goal did not ask to change,
+missing or weak tests, and leftovers such as debug output.
 Reply with ONLY this JSON:
 {"confidence": <0.0-1.0 that the goal is fully and correctly met>,
  "summary": "<one or two sentences>",
@@ -66,6 +75,7 @@ Be direct and complete; use Markdown. If the step results list files written in 
 and state whether its tests passed. Do not mention files otherwise. Do not invent results that are not in the step outputs."""
 
 __all__ = [
+    "CODING_EDIT_RETRY_SUFFIX",
     "CODING_REPAIR_SUFFIX",
     "CODING_SYSTEM",
     "CRITIC_SYSTEM",

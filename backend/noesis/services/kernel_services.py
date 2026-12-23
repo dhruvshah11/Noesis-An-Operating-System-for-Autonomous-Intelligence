@@ -515,6 +515,7 @@ class AgentSvc:
         tools: Any = None,
         token: CapabilityToken | None = None,
         syscalls: KernelSyscalls | None = None,
+        changes: str | None = None,
     ) -> StepRunResult:
         started = time.perf_counter()
         agent = _agent_for(step)
@@ -530,6 +531,8 @@ class AgentSvc:
             syscalls=syscalls,
         )
         state = self._state_for(plan, step, run_id, conversation_id, prior_results, has_llm=llm is not None)
+        if changes:
+            state["changes"] = changes
         status = TaskStatus.RUNNING
         report: dict[str, Any] | None = None
         report_type: str | None = None
@@ -957,6 +960,11 @@ class AgentSvc:
                     "description": step.description,
                 },
             )
+            changes: str | None = None
+            if step.assigned_agent == AgentType.REFLECTION and "git" in registry.names:
+                # The reviewer gets the real diff of the repository, not just the other agents' summaries.
+                shown = await asyncio.to_thread(registry.invoke, "git", {"operation": "diff"})
+                changes = shown.stdout if shown.success else None
             try:
                 result = await asyncio.to_thread(
                     self.run_step,
@@ -968,6 +976,7 @@ class AgentSvc:
                     llm=llm,
                     tools=tools,
                     syscalls=syscalls,
+                    changes=changes,
                 )
             finally:
                 if handle is not None and self._kernel is not None:

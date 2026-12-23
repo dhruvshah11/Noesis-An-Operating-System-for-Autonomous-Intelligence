@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import tempfile
 from typing import TYPE_CHECKING
 from uuid import UUID  # noqa: TC003 - FastAPI resolves the path parameter type at runtime
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -54,7 +55,8 @@ async def get_repository(request: Request, req_id: RequestID, conversation_id: U
     """Whether a repository is attached, its branch and commit, and which files have changed."""
     workspace = await _workspace(request, conversation_id)
     info = await asyncio.to_thread(repos.describe, workspace)
-    return ok_envelope(info, request_id=req_id, meta={"allowed_hosts": repos.allowed_hosts(get_settings())})
+    settings = get_settings()
+    return ok_envelope(info, request_id=req_id, meta={"allowed_hosts": repos.allowed_hosts(settings), "local_roots": repos.local_roots(settings)})
 
 
 @router.post("/conversations/{conversation_id}/repository", response_model=APIEnvelope, status_code=status.HTTP_201_CREATED)
@@ -66,12 +68,7 @@ async def attach_repository(request: Request, req_id: RequestID, conversation_id
         repos.validate_source(body.url)
     except repos.RepoError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
-    if workspace.exists() and any(workspace.iterdir()):
-        if not body.replace:
-            raise HTTPException(status.HTTP_409_CONFLICT, "this conversation's workspace already has files; pass replace=true to delete them first")
-        await asyncio.to_thread(shutil.rmtree, workspace)
-    elif workspace.exists():
-        workspace.rmdir()
+    await _make_room(workspace, body.replace)
     try:
         await asyncio.to_thread(repos.clone, body.url, workspace, ref=body.ref)
     except repos.RepoError as exc:
@@ -84,6 +81,59 @@ async def attach_repository(request: Request, req_id: RequestID, conversation_id
         user_id=str(user.id),
         actor=request_actor(request),
         target=str(info.get("url") or body.url)[:255],
+        detail=f"at {str(info.get('head'))[:12]}",
+    )
+    return ok_envelope(info, request_id=req_id)
+
+
+async def _make_room(workspace: Path, replace: bool) -> None:
+    if workspace.exists() and any(workspace.iterdir()):
+        if not replace:
+            raise HTTPException(status.HTTP_409_CONFLICT, "this conversation's workspace already has files; pass replace=true to delete them first")
+        await asyncio.to_thread(shutil.rmtree, workspace)
+    elif workspace.exists():
+        workspace.rmdir()
+
+
+@router.post("/conversations/{conversation_id}/repository/upload", response_model=APIEnvelope, status_code=status.HTTP_201_CREATED)
+async def upload_repository(
+    request: Request,
+    req_id: RequestID,
+    conversation_id: UUID,
+    file: UploadFile = File(..., description="A zip of the project."),
+    replace: bool = Query(default=False),
+) -> APIEnvelope[object]:
+    """Work on a project without the internet: upload it as a zip.  It becomes a repository with one commit."""
+    workspace = await _workspace(request, conversation_id)
+    _refuse_while_running(request, conversation_id)
+    limit = get_settings().repo_max_mb * 1024 * 1024
+    label = (file.filename or "project.zip").replace("\\", "/").rsplit("/", 1)[-1]
+    with tempfile.TemporaryDirectory(prefix="noesis-upload-") as tmp:
+        from pathlib import Path as _Path
+
+        archive = _Path(tmp) / "upload.zip"
+        size = 0
+        with archive.open("wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > limit:
+                    raise HTTPException(
+                        status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"the upload is larger than {get_settings().repo_max_mb} MB (REPO_MAX_MB)"
+                    )
+                out.write(chunk)
+        await _make_room(workspace, replace)
+        try:
+            await asyncio.to_thread(repos.import_archive, archive, workspace, label=label)
+        except repos.RepoError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+    info = await asyncio.to_thread(repos.describe, workspace)
+    user = get_user(request)
+    await audit.record_event(
+        kind="repo.attached",
+        action="upload",
+        user_id=str(user.id),
+        actor=request_actor(request),
+        target=label[:255],
         detail=f"at {str(info.get('head'))[:12]}",
     )
     return ok_envelope(info, request_id=req_id)

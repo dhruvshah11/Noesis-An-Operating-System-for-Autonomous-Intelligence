@@ -234,3 +234,213 @@ def test_git_tool_reports_new_and_changed_files(origin: Path) -> None:
     diff = git.invoke({"operation": "diff"})
     assert "+++ b/notes.md" in diff.stdout and "+new file" in diff.stdout and diff.structured["truncated"] is False
     assert not GitTool(origin.parent).invoke({"operation": "diff"}).success
+
+
+# ---------------------------------------------------------------------------
+# Targeted edits: changing part of a file of any size
+# ---------------------------------------------------------------------------
+
+BIG_EDIT = {"path": "tables.py", "find": "ROW_500 = 500\n", "replace": "ROW_500 = 500  # checked\nCHECKED = True\n"}
+
+
+def test_a_large_file_is_changed_with_a_targeted_edit(client: TestClient, origin: Path) -> None:
+    conv = _conversation(client)
+    _attach(client, conv, origin)
+    reply = {"summary": "marked row 500 as checked", "files": [], "edits": [BIG_EDIT]}
+    run, port = _chat(client, conv, "In tables.py mark ROW_500 as checked and add a CHECKED flag after it", reply)
+    coding = next(s for s in run["outcome"]["steps"] if s["agent_type"] == "coding")
+    assert coding["report"]["files_written"] == ["tables.py"], coding["report"]["summary"]
+    stat = run["outcome"]["diff_stat"]
+    assert [(f["path"], f["added"], f["removed"]) for f in stat["files"]] == [("tables.py", 2, 1)], "two lines in, one out; the other 899 untouched"
+    assert "+CHECKED = True" in run["outcome"]["diff"] and "-ROW_500 = 500" in run["outcome"]["diff"]
+    # the model was shown excerpts around the place it was asked about, not the whole file
+    prompt = next(p for system, p in port.calls if "coding agent" in system)
+    assert 'tables.py (excerpts of a 902-line file: change it with "edits", never return the whole file)' in prompt
+    assert "ROW_500 = 500" in prompt and "ROW_100 = 100" not in prompt
+
+
+def test_an_edit_that_does_not_match_is_sent_back_and_corrected(client: TestClient, origin: Path) -> None:
+    conv = _conversation(client)
+    _attach(client, conv, origin)
+    wrong = {"summary": "fix", "edits": [{"path": "pricing.py", "find": "return amount minus tax", "replace": "return amount + amount * rate"}]}
+    right = {
+        "summary": "fixed with_tax",
+        "edits": [{"path": "pricing.py", "find": "    return amount - amount * rate", "replace": "    return amount + amount * rate"}],
+    }
+    routes = _routes([json.dumps(wrong), json.dumps(right)])
+    routes["planning agent"] = lambda _p: json.dumps(
+        {"reasoning": "fix", "steps": [{"agent": "coding", "description": "Fix with_tax in pricing.py", "depends_on": []}]}
+    )
+    port = ScriptedChatPort(routes)
+    client.app.state.kernel.register_chat_port(port)  # type: ignore[attr-defined]
+    run_id = client.post(f"/v1/conversations/{conv}/chat", json={"content": "with_tax subtracts the tax; fix pricing.py"}).json()["data"]["run"][
+        "run_id"
+    ]
+    for _ in range(400):
+        run = client.get(f"/v1/runs/{run_id}").json()["data"]
+        if run["status"] in DONE:
+            break
+        time.sleep(0.05)
+    coding = next(s for s in run["outcome"]["steps"] if s["agent_type"] == "coding")
+    assert coding["report"]["attempts"] == 2 and coding["report"]["files_written"] == ["pricing.py"]
+    retry = [p for system, p in port.calls if "coding agent" in system][1]
+    assert 'These edits could NOT be applied:\n- pricing.py: the "find" text is not in the file' in retry
+    assert "+    return amount + amount * rate" in run["outcome"]["diff"]
+
+
+def test_edits_must_match_exactly_one_place(tmp_path: Path) -> None:
+    from noesis.agents.core import AgentRunContext, CodingAgent
+    from noesis.kernel.capabilities import Capability, CapabilityOp
+    from noesis.services.kernel_services import build_tool_registry, mint_token
+
+    (tmp_path / "a.py").write_text("x = 1\ny = 1\nz = 2   \nlast = 3\n")
+    caps = tuple(Capability(op=op) for op in CapabilityOp)
+    ctx = AgentRunContext(token=mint_token(subject="t"), capabilities=caps, tools=build_tool_registry(tmp_path))
+    agent = CodingAgent()
+    applied, failures = agent._apply_edits(
+        ctx,
+        [
+            ("a.py", " = 1", " = 10"),  # two places
+            ("a.py", "nothing like this", "x"),  # nowhere
+            ("a.py", "", "x"),  # empty
+            ("missing.py", "a", "b"),  # no such file
+            ("a.py", "z = 2\n", "z = 20\n"),  # the file has trailing spaces on this line: still found
+            ("a.py", "last = 3", "last = 30"),
+        ],
+        {},
+    )
+    assert [p.proposed for p in applied] == ["z = 20\n", "last = 30"]
+    assert (tmp_path / "a.py").read_text() == "x = 1\ny = 1\nz = 20\nlast = 30\n"
+    assert failures == [
+        'a.py: the "find" text occurs 2 times; include more surrounding lines so it is unique',
+        "a.py: the \"find\" text is not in the file; copy it exactly, starting with 'nothing like this'",
+        'a.py: "find" is empty',
+        'missing.py: there is no such file (create new files with "files")',
+    ]
+
+
+def test_excerpts_show_an_outline_and_the_lines_around_what_was_asked() -> None:
+    from noesis.agents.core import CodingAgent
+
+    source = "\n".join(
+        ["import os", "", "class Shop:", "    def open(self):", "        return True", ""]
+        + [f"FILLER_{i} = {i}" for i in range(300)]
+        + ["", "def refund(order):", "    # refunds are capped", "    return min(order.total, 100)", ""]
+        + [f"MORE_{i} = {i}" for i in range(300)]
+    )
+    excerpt = CodingAgent._excerpt(source, {"refund"})
+    assert "Outline (line: definition):\n3: class Shop:\n4: def open(self):\n308: def refund(order):" in excerpt
+    assert "... (line 300)" in excerpt and "    return min(order.total, 100)" in excerpt
+    assert "FILLER_10 = 10" not in excerpt and "MORE_200 = 200" not in excerpt
+
+
+# ---------------------------------------------------------------------------
+# Working without the internet: upload a zip, or attach a folder the operator allowed
+# ---------------------------------------------------------------------------
+
+
+def _zip(entries: dict[str, str], links: tuple[str, ...] = ()) -> bytes:
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        for name, text in entries.items():
+            info = zipfile.ZipInfo(name)
+            if name in links:
+                info.external_attr = 0o120777 << 16  # a symbolic link
+            zf.writestr(info, text)
+    return buffer.getvalue()
+
+
+def _upload_zip(client: TestClient, conv: str, data: bytes, name: str = "shop-main.zip", **params: Any) -> Any:
+    return client.post(f"/v1/conversations/{conv}/repository/upload", files={"file": (name, data, "application/zip")}, params=params)
+
+
+def test_a_project_uploaded_as_a_zip_becomes_a_repository(test_client: TestClient) -> None:
+    conv = _conversation(test_client)
+    archive = _zip(
+        {
+            "shop-main/pricing.py": PRICING,
+            "shop-main/tests/test_pricing.py": OLD_TEST,
+            "shop-main/.git/config": "[core]\n\tfsmonitor = touch /tmp/owned\n",
+            "shop-main/.git/hooks/post-checkout": "#!/bin/sh\ntouch /tmp/owned\n",
+        }
+    )
+    uploaded = _upload_zip(test_client, conv, archive)
+    assert uploaded.status_code == 201, uploaded.text
+    info = uploaded.json()["data"]
+    assert info["attached"] is True and info["url"] == "uploaded: shop-main.zip" and info["branch"] == "main" and info["files_changed"] == 0
+    assert len(info["head"]) == 40
+
+    run, _port = _chat(test_client, conv, "with_tax subtracts the tax instead of adding it. Fix pricing.py and add a test.", GOOD_REPLY)
+    assert run["status"] == "succeeded", run["outcome"]["verdict"]
+    changed = sorted(f["path"] for f in run["outcome"]["diff_stat"]["files"])
+    assert changed == ["pricing.py", "tests/test_pricing.py"], "the top folder of the zip was dropped"
+    workspace = test_client.app.state.services[1].workspace_for(conv)  # type: ignore[attr-defined]
+    config = (workspace / ".git" / "config").read_text()
+    assert "fsmonitor" not in config and not (workspace / ".git" / "hooks" / "post-checkout").exists(), "the uploaded .git was not used"
+    assert _upload_zip(test_client, conv, archive).status_code == 409
+    assert _upload_zip(test_client, conv, archive, replace="true").status_code == 201
+
+
+def test_unsafe_archives_are_refused(test_client: TestClient) -> None:
+    conv = _conversation(test_client)
+    workspace = test_client.app.state.services[1].workspace_for(conv)  # type: ignore[attr-defined]
+    cases = {
+        "escape": (_zip({"ok.py": "x = 1\n", "../../outside.py": "x = 1\n"}), "not allowed"),
+        "link": (_zip({"ok.py": "x = 1\n", "passwd": "/etc/passwd"}, links=("passwd",)), "not allowed"),
+        "empty": (_zip({}), "no files"),
+        "not a zip": (b"this is not a zip", "not a zip archive"),
+    }
+    for label, (data, reason) in cases.items():
+        r = _upload_zip(test_client, conv, data)
+        assert r.status_code == 422 and reason in r.json()["error"], (label, r.text)
+        assert not workspace.exists() or not any(workspace.iterdir()), f"{label}: nothing is left behind"
+    assert not (workspace.parent.parent / "outside.py").exists()
+
+
+def test_a_local_folder_can_be_attached_only_inside_an_allowed_root(
+    test_client: TestClient, origin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from noesis.config import get_settings
+
+    conv = _conversation(test_client)
+    refused = _attach(test_client, conv, origin)
+    assert refused.status_code == 422 and "none are configured here (REPO_LOCAL_ROOTS)" in refused.json()["error"]
+
+    elsewhere = tmp_path / "elsewhere"
+    shutil.copytree(origin, elsewhere / "copy")
+    monkeypatch.setenv("REPO_LOCAL_ROOTS", str(origin))
+    get_settings.cache_clear()
+    assert test_client.get(f"/v1/conversations/{conv}/repository").json()["meta"]["local_roots"] == [str(origin)]
+    outside = _attach(test_client, conv, elsewhere / "copy")
+    assert outside.status_code == 422 and f"a folder under {origin}" in outside.json()["error"]
+    sneaky = _attach(test_client, conv, origin / ".." / "elsewhere" / "copy")
+    assert sneaky.status_code == 422, "a path that climbs out of the root is refused"
+    assert _attach(test_client, conv, origin).status_code == 201
+
+
+def test_the_reviewer_is_shown_the_real_diff(client: TestClient, origin: Path) -> None:
+    conv = _conversation(client)
+    _attach(client, conv, origin)
+    routes = _routes([json.dumps(GOOD_REPLY)])
+    routes["planning agent"] = lambda _p: json.dumps(
+        {
+            "reasoning": "fix then review",
+            "steps": [
+                {"agent": "coding", "description": "Fix with_tax in pricing.py and test it", "depends_on": []},
+                {"agent": "reflection", "description": "Review the change", "depends_on": [0]},
+            ],
+        }
+    )
+    port = ScriptedChatPort(routes)
+    client.app.state.kernel.register_chat_port(port)  # type: ignore[attr-defined]
+    run_id = client.post(f"/v1/conversations/{conv}/chat", json={"content": "with_tax subtracts the tax; fix it"}).json()["data"]["run"]["run_id"]
+    for _ in range(400):
+        if client.get(f"/v1/runs/{run_id}").json()["data"]["status"] in DONE:
+            break
+        time.sleep(0.05)
+    review = next(p for system, p in port.calls if "reflection agent" in system)
+    assert "The actual changes to the repository (git diff):" in review
+    assert "-    return amount - amount * rate" in review and "+    return amount + amount * rate" in review

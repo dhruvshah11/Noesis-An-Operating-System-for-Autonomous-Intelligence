@@ -421,6 +421,10 @@ class ReflectionAgent(Agent):
         base = ReflectionReport.model_validate(heuristic_out["report"])
         goal = str(state.get("goal") or "")
         prompt = f"Goal: {goal}\n\nWork produced so far:\n{clip(str(state.get('answer') or ''), 7000)}"
+        changes = str(state.get("changes") or "").strip()
+        if changes:
+            # Review the change itself, not only what the agents said about it.
+            prompt += f"\n\nThe actual changes to the repository (git diff):\n{clip(changes, 6000)}"
         data = complete_json(llm, prompt, system=_prompts.REFLECTION_SYSTEM, max_tokens=700)
         if not isinstance(data, dict):
             raise LLMUnavailable("reflection JSON was not an object")
@@ -741,8 +745,10 @@ class CodingAgent(Agent):
             if score == 0 and blocks:
                 break
             if len(text) > per_file:
-                blocks.append(f"--- {rel} (first part only; too large to rewrite, do not return this file) ---\n{clip(text, 1200)}")
-                budget -= 1200
+                excerpt = self._excerpt(text, words)
+                count = text.count("\n") + 1
+                blocks.append(f'--- {rel} (excerpts of a {count}-line file: change it with "edits", never return the whole file) ---\n{excerpt}')
+                budget -= len(excerpt)
             elif len(text) <= budget:
                 blocks.append(f"--- {rel} ---\n{text}")
                 complete.add(rel)
@@ -773,6 +779,109 @@ class CodingAgent(Agent):
         if not files:
             raise LLMUnavailable("model returned no files")
         return str(data.get("summary") or "").strip(), files
+
+    @classmethod
+    def _clean_reply(cls, data: Any) -> tuple[str, list[tuple[str, str]], list[tuple[str, str, str]]]:
+        """Summary, whole files and targeted edits from the model's JSON (at least one change is required)."""
+        if not isinstance(data, dict):
+            raise LLMUnavailable("coding JSON was not an object")
+        edits: list[tuple[str, str, str]] = []
+        for e in data.get("edits") or []:
+            if not isinstance(e, dict):
+                continue
+            path = str(e.get("path") or "").strip().lstrip("/").replace("\\", "/")
+            find, replace = e.get("find"), e.get("replace")
+            if path and ".." not in path.split("/") and isinstance(find, str) and isinstance(replace, str):
+                edits.append((path, find, replace))
+        try:
+            summary, files = cls._clean_files(data)
+        except LLMUnavailable:
+            if not edits:
+                raise
+            summary, files = str(data.get("summary") or "").strip(), []
+        return summary, files, edits
+
+    @staticmethod
+    def _locate(text: str, find: str) -> tuple[int, int, int]:
+        """Where ``find`` occurs in ``text``: (number of occurrences, start, end of the first)."""
+        count = text.count(find)
+        if count:
+            start = text.index(find)
+            return count, start, start + len(find)
+        # Tolerate differences in trailing whitespace: models often drop it when quoting code.
+        wanted = [ln.rstrip() for ln in find.strip("\n").split("\n")]
+        lines = text.split("\n")
+        stripped = [ln.rstrip() for ln in lines]
+        hits = [k for k in range(len(lines) - len(wanted) + 1) if stripped[k : k + len(wanted)] == wanted] if any(wanted) else []
+        if not hits:
+            return 0, -1, -1
+        start = sum(len(ln) + 1 for ln in lines[: hits[0]])
+        end = start + sum(len(ln) + 1 for ln in lines[hits[0] : hits[0] + len(wanted)]) - 1
+        if find.endswith("\n") and end < len(text):
+            end += 1  # the quoted text ended its last line, so the line break belongs to the match
+        return len(hits), start, end
+
+    def _apply_edits(self, ctx: AgentRunContext, edits: list[tuple[str, str, str]], before: dict[str, str]) -> tuple[list[PatchStep], list[str]]:
+        """Apply find/replace edits to existing files of any size.
+
+        An edit is applied only when its ``find`` text occurs exactly once, so
+        the model cannot change a place it did not mean.  Returns the applied
+        patches and one message per edit that could not be applied.
+        """
+        applied: list[PatchStep] = []
+        failures: list[str] = []
+        current: dict[str, str] = {}
+        for path, find, replace in edits:
+            if path not in current:
+                r = ctx.tools.invoke("files", {"operation": "read", "path": path}, token=ctx.token, capabilities=ctx.capabilities)
+                if not r.success:
+                    failures.append(f'{path}: there is no such file (create new files with "files")')
+                    continue
+                current[path] = r.stdout
+                before.setdefault(path, r.stdout)
+            if not find.strip():
+                failures.append(f'{path}: "find" is empty')
+                continue
+            count, start, end = self._locate(current[path], find)
+            if count == 0:
+                failures.append(
+                    f'{path}: the "find" text is not in the file; copy it exactly, starting with {clip(find.strip().splitlines()[0], 80)!r}'
+                )
+            elif count > 1:
+                failures.append(f'{path}: the "find" text occurs {count} times; include more surrounding lines so it is unique')
+            else:
+                current[path] = current[path][:start] + replace + current[path][end:]
+                applied.append(PatchStep(target_file=path, operation="edit", original=clip(find, 4000), proposed=clip(replace, 4000)))
+        for path in sorted({pt.target_file for pt in applied}):
+            res = ctx.tools.invoke(
+                "files", {"operation": "write", "path": path, "content": current[path]}, token=ctx.token, capabilities=ctx.capabilities
+            )
+            if not res.success:
+                failures.append(f"{path}: could not be written: {res.stderr[:200]}")
+                applied = [pt for pt in applied if pt.target_file != path]
+        return applied, failures
+
+    @staticmethod
+    def _excerpt(text: str, words: set[str], limit: int = 2600) -> str:
+        """The parts of a large file that matter for a task: an outline, then the lines around keyword hits."""
+        lines = text.split("\n")
+        outline = [f"{n}: {ln.strip()[:100]}" for n, ln in enumerate(lines, start=1) if re.match(r"\s*(async def|def|class)\s+\w+", ln)][:40]
+        hit_lines = [n for n, ln in enumerate(lines) if any(w in ln.lower() for w in words)]
+        keep: set[int] = set()
+        for n in hit_lines[:12]:
+            keep.update(range(max(0, n - 8), min(len(lines), n + 9)))
+        if not keep:
+            keep = set(range(min(len(lines), 40)))
+        parts: list[str] = []
+        previous = -2
+        for n in sorted(keep):
+            if n != previous + 1:
+                parts.append(f"... (line {n + 1})")
+            parts.append(lines[n])
+            previous = n
+        body = "\n".join(parts)
+        head = "Outline (line: definition):\n" + "\n".join(outline) + "\n\n" if outline else ""
+        return clip(head, 1200) + clip(body, limit)
 
     def _write(self, ctx: AgentRunContext, files: list[tuple[str, str]], before: dict[str, str]) -> list[PatchStep]:
         patches: list[PatchStep] = []
@@ -831,39 +940,58 @@ class CodingAgent(Agent):
         if snapshot:
             prompt += f"\nCurrent contents:\n{snapshot}\n"
         data = complete_json(llm, prompt, system=_prompts.CODING_SYSTEM, max_tokens=3000)
-        summary, files = self._clean_files(data)
+        summary, files, edits = self._clean_reply(data)
+        known = set(existing)
         protected: list[str] = []
-        if rewritable is not None:
-            # In a repository, an existing file may only be replaced if the model saw all of it.
-            known = set(existing)
-            protected = sorted(p for p, _ in files if p in known and p not in rewritable)
-            files = [(p, c) for p, c in files if p not in protected]
-            if not files:
-                raise LLMUnavailable(f"the model tried to rewrite file(s) it had not seen in full: {', '.join(protected)}")
+
+        def guard(candidates: list[tuple[str, str]], allowed: set[str]) -> list[tuple[str, str]]:
+            """In a repository, an existing file may only be replaced whole if the model saw all of it."""
+            if rewritable is None:
+                return candidates
+            blocked = sorted(p for p, _ in candidates if p in known and p not in allowed)
+            protected.extend(b for b in blocked if b not in protected)
+            return [(p, c) for p, c in candidates if p not in blocked]
+
+        files = guard(files, rewritable or set())
         before: dict[str, str] = {}
         patches = self._write(ctx, files, before)
-        written = [p for p, _ in files]
+        edit_patches, failures = self._apply_edits(ctx, edits, before)
+        patches += edit_patches
+        written = sorted({*(p for p, _ in files), *(pt.target_file for pt in edit_patches)})
+        if not written and not failures and protected:
+            raise LLMUnavailable(f"the model tried to rewrite file(s) it had not seen in full: {', '.join(protected)}")
         attempts = 1
-        test_result = self._run_tests(ctx, self._list_files(ctx))
-        while test_result is not None and not test_result["ok"] and not test_result.get("denied") and attempts <= self._MAX_REPAIRS:
+        test_result = self._run_tests(ctx, self._list_files(ctx)) if written else None
+        while attempts <= self._MAX_REPAIRS and (failures or (test_result is not None and not test_result["ok"] and not test_result.get("denied"))):
             attempts += 1
             current = "\n".join(f"--- {p} ---\n{clip(c, 2500)}" for p, c in files)
-            repair = f"{prompt}\nFiles you wrote:\n{current}\n\nTest output:\n{test_result['output']}\n\n{_prompts.CODING_REPAIR_SUFFIX}"
+            edited = sorted({pt.target_file for pt in edit_patches})
+            feedback = f"Files you wrote:\n{current}\n" if current else ""
+            if edited:
+                feedback += f"\nEdits already applied to: {', '.join(edited)}\n"
+            if failures:
+                feedback += "\nThese edits could NOT be applied:\n" + "\n".join(f"- {f}" for f in failures) + "\n"
+            if test_result is not None and not test_result["ok"]:
+                feedback += f"\nTest output:\n{test_result['output']}\n"
+            suffix = _prompts.CODING_REPAIR_SUFFIX if test_result is not None and not test_result["ok"] else _prompts.CODING_EDIT_RETRY_SUFFIX
             try:
-                data = complete_json(llm, repair, system=_prompts.CODING_SYSTEM, max_tokens=3000)
-                summary2, fixed = self._clean_files(data)
+                data = complete_json(llm, f"{prompt}\n{feedback}\n{suffix}", system=_prompts.CODING_SYSTEM, max_tokens=3000)
+                summary2, fixed, more_edits = self._clean_reply(data)
             except LLMUnavailable:
                 break
-            if rewritable is not None:
-                allowed_now = rewritable | {p for p, _ in files}
-                fixed = [(p, c) for p, c in fixed if p not in set(existing) or p in allowed_now]
+            fixed = guard(fixed, (rewritable or set()) | {p for p, _ in files})
             summary = summary2 or summary
             merged = dict(files)
             merged.update(dict(fixed))
             files = list(merged.items())
-            patches = self._write(ctx, files, before)
-            written = sorted({*written, *(p for p, _ in fixed)})
-            test_result = self._run_tests(ctx, self._list_files(ctx))
+            patches = self._write(ctx, files, before) + edit_patches
+            more_patches, failures = self._apply_edits(ctx, more_edits, before)
+            edit_patches += more_patches
+            patches += more_patches
+            written = sorted({*written, *(p for p, _ in fixed), *(pt.target_file for pt in more_patches)})
+            test_result = self._run_tests(ctx, self._list_files(ctx)) if written else None
+        if not written:
+            raise LLMUnavailable("no change could be applied: " + ("; ".join(failures)[:600] or "the model returned nothing usable"))
         if test_result is None:
             status, confidence, test_line = TaskStatus.SUCCESS, 0.6, "No tests were run."
         elif test_result["ok"]:
@@ -878,7 +1006,8 @@ class CodingAgent(Agent):
             patches=patches,
             tests_added=[p for p in written if p.split("/")[-1].startswith("test_")],
             summary=f"{summary}\n\n{test_line}".strip()
-            + (f"\n\nLeft unchanged (not seen in full, so not safe to rewrite): {', '.join(protected)}." if protected else ""),
+            + (f"\n\nLeft unchanged (not seen in full, so not safe to rewrite): {', '.join(protected)}." if protected else "")
+            + (f"\n\nEdits that could not be applied: {'; '.join(failures)[:600]}" if failures else ""),
             confidence=confidence,
             files_written=written,
             test_result=test_result,

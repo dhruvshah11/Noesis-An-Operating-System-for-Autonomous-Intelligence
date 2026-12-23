@@ -244,3 +244,83 @@ async def test_mcp_sdk_rejects_a_bad_key(live: dict[str, str]) -> None:
 
     # The SDK reports the 401 as a protocol error, not as a transport or timeout failure.
     assert [type(leaf).__name__ for leaf in flatten(refused.value)] == ["MCPError"], flatten(refused.value)
+
+
+# ---------------------------------------------------------------------------
+# noesis code: the terminal command, against the live server
+# ---------------------------------------------------------------------------
+
+
+def _git(cwd: Any, *args: str) -> str:
+    import subprocess
+
+    cmd = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main", *args]
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=True).stdout
+
+
+@pytest.fixture
+def project(tmp_path: Any) -> Any:
+    import shutil
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    repo = tmp_path / "calc"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "README.md").write_text("# calc\n")
+    (repo / "docs" / "notes.md").write_text("notes\n")
+    (repo / ".gitignore").write_text("secret.env\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "initial")
+    (repo / "secret.env").write_text("TOKEN=do-not-send\n")  # ignored: must stay on this machine
+    (repo / "draft.txt").write_text("untracked but not ignored\n")
+    return repo
+
+
+GOAL = "Write a Python module with add and mean functions and pytest tests"
+
+
+def test_noesis_code_applies_a_tested_patch_to_the_working_tree(live: dict[str, str], project: Any) -> None:
+    import io
+    import zipfile
+
+    from noesis import client_cli
+
+    archive, packed, skipped = client_cli.pack(project)
+    names = set(zipfile.ZipFile(io.BytesIO(archive)).namelist())
+    assert names == {".gitignore", "README.md", "docs/notes.md", "draft.txt"} and packed == 4 and skipped == []
+
+    lines: list[str] = []
+    code = client_cli.run(GOAL, server=live["base"], key=live["key"], start=project / "docs", say=lines.append)
+    output = "\n".join(lines)
+    assert code == 0, output
+    assert "Sending 4 file(s) from calc" in output and "Agents at work:" in output
+    assert "▸ coding:" in output and "▸ supervisor: Report on the run" in output
+    assert "2 file(s) changed" in output and "Applied to your working tree" in output
+    assert (project / "mathx.py").read_text().startswith('"""Small arithmetic helpers."""')
+    assert (project / "tests" / "test_mathx.py").exists()
+    status = _git(project, "status", "--porcelain")
+    assert "mathx.py" in status and "tests/" in status
+    assert _git(project, "log", "--oneline").count("\n") == 1, "nothing was committed"
+
+
+def test_noesis_code_only_saves_the_patch_when_asked_not_to_apply(live: dict[str, str], project: Any) -> None:
+    from noesis import client_cli
+
+    lines: list[str] = []
+    assert client_cli.run(GOAL, server=live["base"], key=live["key"], start=project, apply=False, say=lines.append) == 0
+    assert not (project / "mathx.py").exists()
+    patch = (project / client_cli.PATCH_NAME).read_text()
+    assert "+++ b/mathx.py" in patch and "git apply noesis-changes.patch" in lines[-1]
+    _git(project, "apply", "--check", client_cli.PATCH_NAME)
+
+
+def test_noesis_code_explains_what_is_wrong(live: dict[str, str], tmp_path: Any, project: Any) -> None:
+    from noesis import client_cli
+
+    with pytest.raises(client_cli.CodeError, match="not inside a git repository"):
+        client_cli.run("anything at all", server=live["base"], key=live["key"], start=tmp_path)
+    with pytest.raises(client_cli.CodeError, match="refused the API key"):
+        client_cli.run("anything at all", server=live["base"], key="nsk_" + "0" * 43, start=project)
+    with pytest.raises(client_cli.CodeError, match="could not reach Noesis"):
+        client_cli.run("anything at all", server="http://127.0.0.1:9", key=live["key"], start=project)

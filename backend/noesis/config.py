@@ -181,7 +181,10 @@ class Settings(LLMSettings, DatabaseSettings, SecuritySettings, ProviderCredenti
     repo_clone_hosts: str = "github.com,gitlab.com,bitbucket.org,codeberg.org"
     # Refuse clones larger than this many megabytes.
     repo_max_mb: Annotated[int, Field(ge=1, le=10_000)] = 200
-    # Also accept local paths / file:// URLs (development and tests only).
+    # Folders on this machine whose repositories may be attached by path (comma-separated),
+    # for working without the internet: mount your projects there.  Empty = none.
+    repo_local_roots: str = ""
+    # Accept any local path / file:// URL (development and tests only).
     repo_allow_local: bool = False
     # How generated code is run: "auto" (best isolation the host allows), "namespaces"
     # (refuse to run it without Linux namespace isolation), "limits" or "off".
