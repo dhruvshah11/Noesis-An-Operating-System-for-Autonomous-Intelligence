@@ -6,7 +6,8 @@ readme = "README.md"
 requires-python = ">=3.12,<3.14"
 license = { text = "MIT" }
 authors = [
-    { name = "Noesis Contributors" },
+    { name = "Dhruv Shah" },
+    { name = "Manan Nasa" },
 ]
 keywords = ["ai", "agents", "multi-agent", "llm", "rag", "autonomous", "jetson"]
 classifiers = [

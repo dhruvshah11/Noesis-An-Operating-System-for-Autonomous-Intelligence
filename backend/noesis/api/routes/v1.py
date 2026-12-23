@@ -18,6 +18,7 @@ from noesis.api.auth import current_user, require_scope
 from noesis.api.routes.health import router as health_router
 from noesis.api.routes.kernel import router as kernel_router
 from noesis.api.routes.openai_compat import router as openai_router
+from noesis.api.routes.v1_admin import router as admin_router
 from noesis.api.routes.v1_approvals import router as approvals_router
 from noesis.api.routes.v1_audit import router as audit_router
 from noesis.api.routes.v1_keys import router as keys_router
@@ -43,6 +44,7 @@ _full = [Depends(current_user), Depends(require_scope("api"))]
 _runs = [Depends(current_user), Depends(require_scope("api", "runs"))]
 router.include_router(observability_router, dependencies=_full)  # admin check inside the route
 router.include_router(keys_router, dependencies=_authed)  # session only, checked in the routes
+router.include_router(admin_router, dependencies=_authed)  # admin session only, checked in the routes
 router.include_router(kernel_router, dependencies=_full)
 router.include_router(m5_router, dependencies=_full)
 router.include_router(runs_router, dependencies=_runs)

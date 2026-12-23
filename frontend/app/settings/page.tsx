@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { Card, ErrorBox, PageHeader, Spinner, StatusPill } from "@/components/common";
 import { DashboardShell } from "@/components/layout/DashboardShell";
 import { ApiKeysCard } from "@/components/settings/ApiKeysCard";
+import { UsersCard } from "@/components/settings/UsersCard";
 import { api } from "@/lib/api/client";
 import { API_BASE, errorMessage } from "@/lib/api/http";
 import { useAuth } from "@/lib/auth";
@@ -77,7 +78,7 @@ export default function SettingsPage(): JSX.Element {
               <Row label="Name">{user.full_name ?? "—"}</Row>
               <Row label="Role">{user.is_admin ? "Administrator" : "Member"}</Row>
               <Row label="Authentication">{status?.auth_mode === "disabled" ? "Disabled (single-user local mode)" : "Required (JWT)"}</Row>
-              <Row label="Registration">{status?.registration_open ? "Open" : "Closed — admins create accounts"}</Row>
+              <Row label="Registration">{status?.registration_open ? "Open" : "Closed — administrators add people under People"}</Row>
             </dl>
           ) : <Spinner />}
           {status?.auth_mode !== "disabled" ? (
@@ -88,6 +89,8 @@ export default function SettingsPage(): JSX.Element {
         </Card>
 
         {ready ? <ApiKeysCard authDisabled={status?.auth_mode === "disabled"} /> : null}
+
+        {ready && user?.is_admin && status?.auth_mode !== "disabled" ? <UsersCard /> : null}
 
         <Card title={<span className="inline-flex items-center gap-2"><Database className="h-4 w-4" /> Services</span>}>
           {health.isLoading ? <Spinner /> : checks ? (

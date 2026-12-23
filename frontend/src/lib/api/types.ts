@@ -380,3 +380,13 @@ export interface RepositoryInfo extends DiffStat {
   readonly branch?: string;
   readonly head?: string;
 }
+
+/** An account as administrators see it (never includes the password). */
+export interface AdminUser {
+  readonly id: string;
+  readonly email: string;
+  readonly full_name: string | null;
+  readonly is_admin: boolean;
+  readonly is_active: boolean;
+  readonly created_at: string | null;
+}

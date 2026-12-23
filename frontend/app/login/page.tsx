@@ -122,6 +122,7 @@ export default function LoginPage(): JSX.Element {
             <LoginForm />
           </Suspense>
         </div>
+        <p className="mt-4 text-center text-xs text-ink-500 dark:text-ink-400">Created by Dhruv Shah</p>
       </div>
     </div>
   );

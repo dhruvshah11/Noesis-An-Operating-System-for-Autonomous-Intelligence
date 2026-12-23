@@ -13,6 +13,21 @@ compat; see individual migration notes in the release notes.
 
 ### Added
 
+- **Offline software engineer.**  `noesis code "<task>"`, run inside a git
+  repository, sends the project to a running Noesis, shows the agents at
+  work and applies their tested patch to the working tree.  Projects can be
+  uploaded as a zip or attached from folders listed in `REPO_LOCAL_ROOTS`,
+  so no internet is needed.  The coding agent changes files of any size with
+  targeted edits that must match exactly one place, and the reviewing agent
+  reads the real diff.
+- **People** (`/v1/admin/users`, Settings → People): administrators create
+  accounts, promote, disable and enable them.  Registration was already
+  closed by default, but there was no way to add a second person.
+- **Database backup** (`GET /v1/admin/backup`): a consistent copy of the
+  SQLite database taken while the server runs.
+- **Security headers** on every API and dashboard response (no MIME
+  sniffing, no framing, no referrer leaks; auth and admin responses are not
+  cached).
 - **Runs survive a restart** (`runs` table, migration 0007): state is saved at
   each checkpoint; finished runs come back whole; in-flight runs continue
   from their last finished step without re-planning.
@@ -74,6 +89,14 @@ compat; see individual migration notes in the release notes.
 - `examples/` with runnable OpenAI-SDK, MCP and curl programs; `CONTRIBUTING.md`.
 
 ### Changed
+
+- SQLite now runs with write-ahead logging, `synchronous=NORMAL`, a 5 s busy
+  timeout and enforced foreign keys.  Measured with one-row commits in
+  production mode on the development machine: 341–354 commits/s before,
+  523–533 after.
+- A search query is embedded once and the vector reused (last 256 queries),
+  instead of once per agent that searches with it.
+- Development logs no longer print two lines per SQL statement.
 
 - The Supervisor and Orchestrator agents no longer return placeholder numbers:
   the Supervisor reports on steps that actually ran, and with only a goal

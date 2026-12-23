@@ -172,3 +172,42 @@ def test_run_answers_from_uploaded_document_and_remembers(test_client: TestClien
     # The finished run was stored as an episodic memory.
     mems = _data(test_client.get("/v1/memory?memory_type=episodic"))
     assert any("38 minutes" in m["content"] for m in mems)
+
+
+class _CountingEmbedder:
+    """Stands in for the embedding model and counts round trips."""
+
+    model = "count-embed"
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        self.calls.append(list(texts))
+        return [[float(len(t) % 7), float(t.count("e")), 1.0] for t in texts]
+
+
+def test_a_question_is_embedded_once_however_many_agents_search_with_it(test_client: TestClient) -> None:
+    from noesis.services.knowledge import QUERY_CACHE_SIZE, KnowledgeService
+
+    knowledge: KnowledgeService = test_client.app.state.knowledge  # type: ignore[attr-defined]
+    embedder = _CountingEmbedder()
+    knowledge.set_embedder(embedder)
+    _upload(test_client, "leave.md", b"# Leave policy\n\nEmployees get twenty days of annual leave each year.\n")
+    test_client.post("/v1/memory", json={"content": "The team prefers pytest for tests."})
+    stored = len(embedder.calls)
+
+    question = "How many days of annual leave do employees get?"
+    first = test_client.post("/v1/documents/search", json={"query": question}).json()["data"]
+    assert _data(test_client.post("/v1/memory/query", json={"content": question}))
+    test_client.post("/v1/documents/search", json={"query": question})
+    assert first and embedder.calls[stored:] == [[question]], "three searches, one round trip to the embedding model"
+
+    test_client.post("/v1/documents/search", json={"query": "pytest"})
+    assert len(embedder.calls) == stored + 2, "a different question is embedded"
+
+    other = _CountingEmbedder()
+    knowledge.set_embedder(other)  # a different model: earlier vectors must not be reused
+    test_client.post("/v1/documents/search", json={"query": question})
+    assert other.calls == [[question]]
+    assert QUERY_CACHE_SIZE == 256 and len(knowledge._query_vectors) == 1

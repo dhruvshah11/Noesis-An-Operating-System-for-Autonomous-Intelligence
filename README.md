@@ -7,6 +7,8 @@
 Use it from the dashboard, from any **OpenAI-compatible client**, or as an **MCP server** inside your editor or assistant.
 Runs on a laptop, a server, or an **NVIDIA Jetson Orin** with a local model. No cloud account needed.
 
+Created by **Dhruv Shah**.
+
 [![Backend CI](https://github.com/dhruvshah11/Noesis-An-Operating-System-for-Autonomous-Intelligence/actions/workflows/backend-ci.yml/badge.svg)](https://github.com/dhruvshah11/Noesis-An-Operating-System-for-Autonomous-Intelligence/actions/workflows/backend-ci.yml)
 [![Frontend CI](https://github.com/dhruvshah11/Noesis-An-Operating-System-for-Autonomous-Intelligence/actions/workflows/frontend-ci.yml/badge.svg)](https://github.com/dhruvshah11/Noesis-An-Operating-System-for-Autonomous-Intelligence/actions/workflows/frontend-ci.yml)
 [![Docker](https://github.com/dhruvshah11/Noesis-An-Operating-System-for-Autonomous-Intelligence/actions/workflows/docker.yml/badge.svg)](https://github.com/dhruvshah11/Noesis-An-Operating-System-for-Autonomous-Intelligence/actions/workflows/docker.yml)
@@ -30,7 +32,7 @@ Runs on a laptop, a server, or an **NVIDIA Jetson Orin** with a local model. No 
 - **Nothing happens off the record.** Each agent gets only the capabilities its job needs. Every model call, tool call, search and memory access is a kernel syscall: checked, and written to a permanent, hash-chained [audit log](#audit-log) together with who was behind it. Calls outside the capability table are denied and logged.
 - **It plugs into the tools you already use.** An OpenAI-compatible API and an MCP server ship in the box, so scripts, editors and agent frameworks can use your documents, memory and agents with a personal API key.
 - **A person can be in the loop.** List the actions that need a human yes ([approval gates](#approval-gates)); the kernel pauses them until you approve or deny in the dashboard.
-- **It works on your code, not just toy files.** Attach a git repository to a chat and get the agents' changes back as a patch that was tested before you saw it ([repository work](#work-on-a-git-repository)).
+- **It works on your code, not just toy files.** Attach a git repository to a chat and get the agents' changes back as a patch that was tested before you saw it ([repository work](#an-offline-software-engineer)).
 - **Generated code runs in a sandbox, and runs survive a restart.** Tests execute with no network and a read-only filesystem where the host allows it; a run interrupted by a restart continues from its last finished step.
 - **Least privilege for every tool you connect.** An API key can be limited to exactly what a tool needs (say, search documents but never write memory or start agents) and given an expiry date. The limit is enforced by the kernel, not just by the route.
 - **Small enough to read.** One FastAPI service and one Next.js dashboard. Strict mypy, 400+ backend tests and 100+ frontend tests run in CI on Linux and Windows.
@@ -173,17 +175,36 @@ APPROVAL_REQUIRED=tool_invoke:web_fetch,tool_invoke:files:delete
 
 When an agent makes a matching call, the kernel pauses it and every dashboard page shows a banner with what exactly the agent wants to do and who started the run. The user the agent works for, or an administrator, approves or denies. No answer within `APPROVAL_TIMEOUT_S` (default 300 seconds) is a denial. Deciding needs a dashboard session, so an API key cannot approve its own request. Requests and decisions are in the audit log. Gates are off by default.
 
-## Work on a git repository
+## An offline software engineer
 
-In a chat, attach a public repository (**Repository** card: address and optional branch). Noesis makes a shallow clone into that conversation's workspace, and from then on runs in the conversation work on the code:
+Give Noesis a project and a task in plain words. The agents read the relevant code, change it, run the tests in the sandbox, review the change, and hand you a patch. With a local model, none of it needs the internet.
 
-- The coding agent is shown the files most relevant to the task, changes them, and runs the test suite in the sandbox.
-- The Tool agent collects the result as a patch against the commit you cloned. The chat shows which files changed; the run page shows the diff; **Download patch** gives you a file that `git apply` accepts.
-- Nothing is pushed anywhere. Your repository changes only when you apply the patch.
+**From your terminal**, inside any git repository, while Noesis is running:
 
-Guard rails: clones are https only, from the hosts in `REPO_CLONE_HOSTS` (GitHub, GitLab, Bitbucket and Codeberg by default), without credentials, up to `REPO_MAX_MB`. Agents cannot write into `.git`, and git itself is only ever run inside the sandbox. An existing file is rewritten only if the model was shown all of it, so a large file cannot be replaced by a fragment.
+```bash
+export NOESIS_API_KEY=nsk_...        # a full-access key from Settings → API keys
+noesis code "with_tax subtracts the tax instead of adding it; fix it and add a test"
+```
 
-What to expect today: this is aimed at Python projects with pytest tests. Tests run with the packages installed in the Noesis environment, so a project that needs other dependencies will fail to import them. Files larger than `CODING_MAX_FILE_CHARS` (6,000 characters by default, sized for small local models) are read but not rewritten; raise it together with your model's context window.
+The command sends the project to your Noesis as a zip (tracked files and untracked files that are not ignored; ignored files such as `.env` stay where they are), prints each agent's stage as it happens, then checks the patch with `git apply --check` and applies it to your working tree. Nothing is committed: review with `git diff`. `--no-apply` only saves `noesis-changes.patch`; `--server` points at a Noesis on another machine, for example your Jetson.
+
+**From the dashboard**, the **Repository** card in a chat takes a project three ways:
+
+- **Upload a zip.** Works with no internet at all. The archive becomes a repository with one commit; a `.git` folder inside the zip is ignored.
+- **A folder on the server**, by path, if the operator listed its parent in `REPO_LOCAL_ROOTS` (mount your projects into the container there).
+- **A public repository address** (https, from the hosts in `REPO_CLONE_HOSTS`: GitHub, GitLab, Bitbucket and Codeberg by default), cloned without credentials.
+
+What happens in a run:
+
+- The coding agent is shown the files most relevant to the task. Small files are shown whole; a large file is shown as an outline of its functions and classes plus the lines around what the task mentions.
+- It changes files with **targeted edits** (find this exact text, replace it with that), so a file of any size can be changed. An edit is applied only if its text occurs exactly once; one that does not match is sent back to the model with the reason. New files, and files shown whole, may be written in full.
+- The test suite runs in the sandbox. Failures go back to the coding agent, up to two repair rounds.
+- The reviewing agent reads the actual `git diff`, not just the other agents' summaries.
+- The chat shows which files changed, the run page shows the diff, and **Download patch** gives you a file that `git apply` accepts. Nothing is pushed anywhere.
+
+Guard rails: archives are unpacked defensively (no absolute paths, no `..`, no links, at most `REPO_MAX_MB` and 20,000 files). Agents cannot write into `.git`, and git itself only ever runs inside the sandbox. An existing file is replaced whole only if the model was shown all of it, so a large file cannot be overwritten by a fragment.
+
+What to expect today: this is aimed at Python projects with pytest tests. Tests run with the packages installed in the Noesis environment, so a project that needs other dependencies will fail to import them. How good the changes are depends on your model; the tests and the review are the check. `CODING_MAX_FILE_CHARS` (6,000 characters by default, sized for small local models) decides which files are shown whole; raise it together with your model's context window.
 
 ## Sandbox for generated code
 
@@ -196,6 +217,14 @@ Tests and generated code run through a sandbox that uses the best isolation the 
 | `none` | Windows | Scrubbed environment and timeout only |
 
 Inside Docker the default is `limits`, because Docker's default seccomp profile blocks the system calls that namespaces need. To get `namespaces` there, allow them for the backend container (for example `security_opt: ["seccomp=unconfined"]` in the compose file); that loosens the container's own confinement, so it is your call. `SANDBOX_MODE=namespaces` makes Noesis refuse to run generated code unless namespace isolation is available.
+
+## People and backup
+
+With `ALLOW_REGISTRATION=false` (the default) only the first account can register. After that, an administrator adds people in **Settings → People**: create an account with an initial password, make someone an administrator, or disable an account. Disabling takes effect at once for that person's sessions and API keys. You cannot disable or demote your own account, so there is always an administrator left.
+
+**Download backup** on the same card gives a consistent copy of the SQLite database (accounts, conversations, runs, memory, audit log), taken with SQLite's online backup while the server keeps running. To restore, stop Noesis and put the file where `DATABASE_URL` points. Uploaded workspaces under `WORKSPACE_ROOT` are files on disk and are not in this backup.
+
+Both are for a signed-in administrator only; an API key cannot do either. Every account change and backup download is written to the audit log.
 
 ## How a run works
 
@@ -336,8 +365,9 @@ All settings are environment variables (or `backend/.env`).
 | `APPROVAL_TIMEOUT_S` | `300` | Seconds to wait for a decision before treating it as a denial |
 | `SANDBOX_MODE` | `auto` | `auto` · `namespaces` (refuse to run generated code without isolation) · `limits` · `off` |
 | `REPO_CLONE_HOSTS` | `github.com,gitlab.com,bitbucket.org,codeberg.org` | Hosts a repository may be cloned from (`*` = any https host) |
-| `REPO_MAX_MB` | `200` | Largest repository that may be attached |
-| `CODING_CONTEXT_CHARS` / `CODING_MAX_FILE_CHARS` | `8000` / `6000` | Existing code shown to the coding agent per step, and the largest existing file it may rewrite |
+| `REPO_MAX_MB` | `200` | Largest repository or uploaded archive that may be attached |
+| `REPO_LOCAL_ROOTS` | empty | Folders on the server whose repositories may be attached by path, comma-separated |
+| `CODING_CONTEXT_CHARS` / `CODING_MAX_FILE_CHARS` | `8000` / `6000` | Existing code shown to the coding agent per step, and the largest existing file shown (and replaceable) whole; larger files are changed with targeted edits |
 
 ## API
 
@@ -348,7 +378,8 @@ OpenAPI docs at `/docs` when `APP_ENV` is not `production`. Routes are under `/v
 | Auth | `GET /auth/status`, `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `GET /auth/me` |
 | API keys | `GET/POST /auth/api-keys` (`scopes`, `expires_in_days`), `DELETE /auth/api-keys/{id}` (dashboard session only: a key cannot manage keys) |
 | Approvals | `GET /approvals` (`all`, `history`), `POST /approvals/{id}` (dashboard session only) |
-| Repository | `GET/POST/DELETE /conversations/{id}/repository`, `GET /conversations/{id}/repository/diff` |
+| Repository | `GET/POST/DELETE /conversations/{id}/repository`, `POST /conversations/{id}/repository/upload` (zip), `GET /conversations/{id}/repository/diff` |
+| Administration | `GET/POST /admin/users`, `PATCH /admin/users/{id}`, `GET /admin/backup` (administrator's dashboard session only) |
 | Audit log | `GET /audit` (`outcome`, `kind`, `actor`, `before_seq`, `all`), `GET /audit/verify`, `GET /audit/export` |
 | OpenAI-compatible | `GET /models`, `POST /chat/completions` |
 | MCP | `POST /mcp` (not under `/v1`) |
@@ -366,7 +397,8 @@ The benchmark harnesses live in `backend/scripts/` (HumanEval and MBPP graded by
 ## Known limits
 
 - A run interrupted by a restart continues from its last finished step; the step that was in progress runs again, and approval requests that were waiting are asked again. A run that is interrupted three times is marked failed.
-- Repository work targets Python projects with pytest and needs the project's dependencies to be present in the Noesis environment; large files are not rewritten (see above).
+- Repository work targets Python projects with pytest and needs the project's dependencies to be present in the Noesis environment. `noesis code` sends files up to 5 MB each and does not delete or rename files through a patch it cannot apply cleanly; it saves the patch instead.
+- The backup download covers the built-in SQLite database only, not workspaces on disk or an external database.
 - Inside Docker the sandbox runs at the `limits` level unless you allow user namespaces for the container.
 - One run at a time by default (`MAX_CONCURRENT_RUNS=1`), which is what a single GPU can serve.
 - Small local models make mistakes. The tests the coding agent runs are the check; read the verdict, not just the answer.
@@ -393,7 +425,7 @@ Bug reports, questions and pull requests are welcome: see [CONTRIBUTING.md](CONT
 
 ## Authors and acknowledgements
 
-Dhruv Shah (500118979) and Manan Nasa (500123471), UPES School of Computer Science, Dehradun, AY 2026–2027. Built as a Major Project under the guidance of Dr. Archana Kumari (mentor), with thanks to the UPES SCS faculty. To cite the project, see [CITATION.cff](CITATION.cff).
+Created by Dhruv Shah (500118979), with Manan Nasa (500123471), UPES School of Computer Science, Dehradun, AY 2026–2027. Built as a Major Project under the guidance of Dr. Archana Kumari (mentor), with thanks to the UPES SCS faculty. To cite the project, see [CITATION.cff](CITATION.cff).
 
 ## License
 

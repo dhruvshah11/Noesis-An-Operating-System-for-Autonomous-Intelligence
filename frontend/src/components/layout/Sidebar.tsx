@@ -103,6 +103,7 @@ export function Sidebar({ compact = false }: { readonly compact?: boolean }): JS
             </button>
           ) : null}
         </div>
+        {!compact && <p className="mt-3 text-[11px] text-ink-500 dark:text-ink-400">Created by Dhruv Shah</p>}
       </footer>
     </aside>
   );

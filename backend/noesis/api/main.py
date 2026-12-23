@@ -341,6 +341,17 @@ def create_app() -> FastAPI:
     app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     @app.middleware("http")
+    async def _security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        """Headers every response should carry: no MIME sniffing, no framing, no referrer leaks."""
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        if request.url.path.startswith(("/v1/auth", "/v1/admin")):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
+    @app.middleware("http")
     async def _idempotency_key_tracker(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         """Attach the optional ``Idempotency-Key`` request header to state.
 
