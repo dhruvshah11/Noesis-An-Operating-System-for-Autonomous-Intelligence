@@ -46,7 +46,10 @@ class CodeError(RuntimeError):
 
 
 def _git(repo: Path, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, input=stdin, check=False)
+    # Bytes in and out: text mode would turn "\n" into "\r\n" on Windows and corrupt a patch on its way to git.
+    data = stdin.encode("utf-8") if stdin is not None else None
+    raw = subprocess.run(["git", *args], cwd=repo, capture_output=True, input=data, check=False)
+    return subprocess.CompletedProcess(raw.args, raw.returncode, raw.stdout.decode("utf-8", "replace"), raw.stderr.decode("utf-8", "replace"))
 
 
 def repo_root(start: Path) -> Path:

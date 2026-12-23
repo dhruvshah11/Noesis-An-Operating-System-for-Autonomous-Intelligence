@@ -17,6 +17,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from noesis.config import Settings, get_settings
 from noesis.logging import get_logger
@@ -34,6 +35,29 @@ class RepoError(ValueError):
 
 def allowed_hosts(settings: Settings) -> list[str]:
     return [h.strip().lower() for h in settings.repo_clone_hosts.split(",") if h.strip()]
+
+
+def remove_tree(path: Path, *, quiet: bool = False) -> None:
+    """Delete a directory tree that may hold a git repository.
+
+    Git marks its object files read-only, and Windows refuses to delete a
+    read-only file, so a plain ``rmtree`` fails there on every repository.
+    """
+
+    def writable_then_retry(func: Any, target: str, exc: BaseException) -> None:
+        if isinstance(exc, FileNotFoundError):
+            return
+        os.chmod(target, stat.S_IREAD | stat.S_IWRITE)
+        func(target)
+
+    try:
+        shutil.rmtree(path, onexc=writable_then_retry)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        if not quiet:
+            raise
+        log.warning("repos.remove_failed", path=path.name, error=str(exc)[:160])
 
 
 def local_roots(settings: Settings) -> list[str]:
@@ -59,8 +83,9 @@ def validate_source(url: str, settings: Settings | None = None) -> tuple[str, bo
     if not url or url.startswith("-") or any(ch in url for ch in "\n\r\t ") or len(url) > 500:
         raise RepoError("that is not a repository address")
     parts = urlsplit(url)
-    if parts.scheme in {"", "file"}:
-        path = Path(parts.path if parts.scheme == "file" else url).expanduser()
+    drive_path = re.match(r"^[A-Za-z]:[\\/]", url) is not None  # "C:\\projects\\shop" is a path, not a URL with scheme "c"
+    if drive_path or parts.scheme in {"", "file"}:
+        path = Path(url2pathname(parts.path) if parts.scheme == "file" and not drive_path else url).expanduser()
         if not settings.repo_allow_local and not _inside_local_roots(path, settings):
             roots = ", ".join(local_roots(settings))
             hint = f"a folder under {roots}" if roots else "none are configured here (REPO_LOCAL_ROOTS)"
@@ -113,7 +138,7 @@ def clone(url: str, dest: Path, *, ref: str | None = None, settings: Settings | 
     ]
     if ref:
         cmd += ["--branch", ref]
-    cmd += ["--", f"file://{source}" if is_local else source, str(dest)]
+    cmd += ["--", Path(source).as_uri() if is_local else source, str(dest)]
     env = git_env()
     for key in ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "GIT_SSL_CAINFO"):
         if os.environ.get(key):
@@ -121,15 +146,15 @@ def clone(url: str, dest: Path, *, ref: str | None = None, settings: Settings | 
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=CLONE_TIMEOUT_S, check=False, env=env)
     except subprocess.TimeoutExpired:
-        shutil.rmtree(dest, ignore_errors=True)
+        remove_tree(dest, quiet=True)
         raise RepoError(f"the clone took longer than {CLONE_TIMEOUT_S} seconds") from None
     if proc.returncode != 0:
-        shutil.rmtree(dest, ignore_errors=True)
+        remove_tree(dest, quiet=True)
         reason = (proc.stderr.strip().splitlines() or ["git clone failed"])[-1][:300]
         raise RepoError(f"could not clone the repository: {reason}")
     size = _size_mb(dest)
     if size > settings.repo_max_mb:
-        shutil.rmtree(dest, ignore_errors=True)
+        remove_tree(dest, quiet=True)
         raise RepoError(f"the repository is {size:.0f} MB; the limit is {settings.repo_max_mb} MB (REPO_MAX_MB)")
     _exclude_artefacts(dest)
     log.info("repos.cloned", dest=dest.name, size_mb=round(size, 1))
@@ -193,14 +218,14 @@ def import_archive(archive: Path, dest: Path, *, label: str, settings: Settings 
                     target.chmod(0o755)  # scripts stay runnable
                 kept += 1
     except RepoError:
-        shutil.rmtree(dest, ignore_errors=True)
+        remove_tree(dest, quiet=True)
         raise
     except (OSError, RuntimeError, NotImplementedError, EOFError, zipfile.BadZipFile, zlib.error) as exc:
         # Encrypted or damaged entries, or names that clash (a file "a" and a file "a/b").
-        shutil.rmtree(dest, ignore_errors=True)
+        remove_tree(dest, quiet=True)
         raise RepoError(f"the archive could not be unpacked ({type(exc).__name__}); is it encrypted or damaged?") from None
     if kept == 0:
-        shutil.rmtree(dest, ignore_errors=True)
+        remove_tree(dest, quiet=True)
         raise RepoError("the archive has no files")
     git = GitTool(dest)
     steps = (
@@ -212,7 +237,7 @@ def import_archive(archive: Path, dest: Path, *, label: str, settings: Settings 
     for args in steps:
         code, _out, err = git._git(*args)
         if code != 0:
-            shutil.rmtree(dest, ignore_errors=True)
+            remove_tree(dest, quiet=True)
             raise RepoError(f"could not prepare the project: {(err.strip().splitlines() or ['git failed'])[-1][:200]}")
     _exclude_artefacts(dest)
     log.info("repos.imported", dest=dest.name, files=kept)
@@ -244,7 +269,10 @@ def describe(workspace: Path) -> dict[str, Any]:
         _c4, origin, _e4 = git._git("config", "--get", "noesis.source")
     status = git.invoke({"operation": "status"})
     stat = status.structured if status.success else {"files_changed": 0, "insertions": 0, "deletions": 0, "files": []}
-    return {"attached": True, "url": origin.strip().removeprefix("file://"), "branch": branch.strip(), "head": head.strip(), **stat}
+    shown = origin.strip()
+    if shown.startswith("file://"):
+        shown = url2pathname(urlsplit(shown).path)
+    return {"attached": True, "url": shown, "branch": branch.strip(), "head": head.strip(), **stat}
 
 
 MAX_PATCH_CHARS = 20_000_000
@@ -260,4 +288,4 @@ def patch(workspace: Path) -> str:
     return result.stdout
 
 
-__all__ = ["RepoError", "allowed_hosts", "clone", "describe", "import_archive", "local_roots", "patch", "validate_source"]
+__all__ = ["RepoError", "allowed_hosts", "clone", "describe", "import_archive", "local_roots", "patch", "remove_tree", "validate_source"]

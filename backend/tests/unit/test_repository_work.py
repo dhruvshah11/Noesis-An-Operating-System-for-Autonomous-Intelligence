@@ -42,7 +42,8 @@ DONE = {"succeeded", "needs_review", "failed", "cancelled"}
 
 
 def _git(cwd: Path, *args: str) -> str:
-    cmd = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main", *args]
+    # core.autocrlf=false: Git for Windows converts line endings by default, which would make these fixtures differ by platform.
+    cmd = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main", "-c", "core.autocrlf=false", *args]
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=True).stdout
 
 
@@ -51,11 +52,13 @@ def origin(tmp_path: Path) -> Path:
     """A small project with a bug in with_tax(), one test, an unrelated module and a large file."""
     repo = tmp_path / "origin"
     (repo / "tests").mkdir(parents=True)
-    (repo / "pricing.py").write_text(PRICING)
-    (repo / "shipping.py").write_text('"""Shipping."""\n\n\ndef parcel_fee(weight_kg: float) -> float:\n    return 4.0 + 1.5 * weight_kg\n')
-    (repo / "tables.py").write_text(BIG)
-    (repo / "tests" / "test_pricing.py").write_text(OLD_TEST)
-    (repo / "README.md").write_text("# Shop\n\nPricing and shipping helpers.\n")
+    (repo / "pricing.py").write_text(PRICING, newline="\n")
+    (repo / "shipping.py").write_text(
+        '"""Shipping."""\n\n\ndef parcel_fee(weight_kg: float) -> float:\n    return 4.0 + 1.5 * weight_kg\n', newline="\n"
+    )
+    (repo / "tables.py").write_text(BIG, newline="\n")
+    (repo / "tests" / "test_pricing.py").write_text(OLD_TEST, newline="\n")
+    (repo / "README.md").write_text("# Shop\n\nPricing and shipping helpers.\n", newline="\n")
     _git(repo, "init", "-q")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "initial")
@@ -138,7 +141,7 @@ def test_attach_fix_and_get_a_patch_that_applies(client: TestClient, origin: Pat
     assert download.text == outcome["diff"]
     fresh = tmp_path / "fresh"
     _git(tmp_path, "clone", "-q", str(origin), str(fresh))
-    (tmp_path / "change.patch").write_text(download.text)
+    (tmp_path / "change.patch").write_text(download.text, newline="\n")
     _git(fresh, "apply", "--check", str(tmp_path / "change.patch"))
     _git(fresh, "apply", str(tmp_path / "change.patch"))
     assert (fresh / "pricing.py").read_text() == FIXED
@@ -226,8 +229,8 @@ def test_agents_cannot_write_into_the_git_directory(origin: Path) -> None:
 
 
 def test_git_tool_reports_new_and_changed_files(origin: Path) -> None:
-    (origin / "pricing.py").write_text(FIXED)
-    (origin / "notes.md").write_text("new file\n")
+    (origin / "pricing.py").write_text(FIXED, newline="\n")
+    (origin / "notes.md").write_text("new file\n", newline="\n")
     git = GitTool(origin)
     status = git.invoke({"operation": "status"})
     assert status.success and status.structured["files_changed"] == 2
@@ -294,7 +297,7 @@ def test_edits_must_match_exactly_one_place(tmp_path: Path) -> None:
     from noesis.kernel.capabilities import Capability, CapabilityOp
     from noesis.services.kernel_services import build_tool_registry, mint_token
 
-    (tmp_path / "a.py").write_text("x = 1\ny = 1\nz = 2   \nlast = 3\n")
+    (tmp_path / "a.py").write_text("x = 1\ny = 1\nz = 2   \nlast = 3\n", newline="\n")
     caps = tuple(Capability(op=op) for op in CapabilityOp)
     ctx = AgentRunContext(token=mint_token(subject="t"), capabilities=caps, tools=build_tool_registry(tmp_path))
     agent = CodingAgent()
@@ -474,7 +477,7 @@ def test_an_archive_cannot_make_git_run_a_command(test_client: TestClient) -> No
     )
     assert _upload_zip(test_client, conv, archive).status_code == 201
     assert not (workspace / "ran.txt").exists(), "importing must not execute anything the archive names"
-    (workspace / "app.py").write_text("x = 2\n")
+    (workspace / "app.py").write_text("x = 2\n", newline="\n")
     patch = test_client.get(f"/v1/conversations/{conv}/repository/diff")
     assert patch.status_code == 200 and "+x = 2" in patch.text
     assert not (workspace / "ran.txt").exists(), "nor may a later diff"
@@ -515,7 +518,9 @@ def test_archives_that_cannot_be_unpacked_are_refused_cleanly(test_client: TestC
     sneaky = _zip({"app.py": "x = 1\n", ".GIT/hooks/pre-commit": "#!/bin/sh\n", "sub/.git /config": "[core]\n"})
     assert _upload_zip(test_client, conv2, sneaky).status_code == 201
     workspace2 = test_client.app.state.services[1].workspace_for(conv2)  # type: ignore[attr-defined]
-    assert not (workspace2 / ".GIT").exists() and not (workspace2 / "sub").exists()
+    # by name, not by path: on a case-insensitive disk ".GIT" would find git's own ".git"
+    assert sorted(os.listdir(workspace2)) == [".git", "app.py"]
+    assert not (workspace2 / ".git" / "hooks" / "pre-commit").exists()
 
 
 def test_a_failed_upload_keeps_the_work_that_was_there(test_client: TestClient) -> None:
@@ -548,7 +553,7 @@ def test_executable_files_stay_executable_and_test_leftovers_stay_out_of_the_pat
     (workspace / "__pycache__" / "app.cpython-312.pyc").write_bytes(b"\x00\x01binary")
     (workspace / ".coverage").write_bytes(b"\x00SQLite")
     (workspace / "logo.bin").write_bytes(bytes(range(256)))
-    (workspace / "app.py").write_text("x = 2\n")
+    (workspace / "app.py").write_text("x = 2\n", newline="\n")
     patch = test_client.get(f"/v1/conversations/{conv}/repository/diff").text
     assert "__pycache__" not in patch and ".coverage" not in patch
     assert "GIT binary patch" in patch, "a binary file the change really adds is carried in a form git apply accepts"
@@ -641,8 +646,38 @@ def test_large_repositories_are_listed_past_500_files(tmp_path: Path) -> None:
     from noesis.agents.core import CodingAgent
 
     for i in range(510):
-        (tmp_path / f"f{i:04d}.txt").write_text("x\n")
+        (tmp_path / f"f{i:04d}.txt").write_text("x\n", newline="\n")
     (tmp_path / "zz").mkdir()
-    (tmp_path / "zz" / "test_late.py").write_text("def test_ok():\n    assert True\n")
+    (tmp_path / "zz" / "test_late.py").write_text("def test_ok():\n    assert True\n", newline="\n")
     listed = CodingAgent()._list_files(_agent_ctx(tmp_path))
     assert len(listed) == 511 and "zz/test_late.py" in listed
+
+
+def test_a_repository_with_read_only_files_can_be_deleted(tmp_path: Path) -> None:
+    """Git marks its objects read-only; on Windows a plain rmtree fails on them."""
+    import stat
+
+    target = tmp_path / "repo"
+    (target / "objects").mkdir(parents=True)
+    locked = target / "objects" / "abc"
+    locked.write_bytes(b"x")
+    locked.chmod(stat.S_IREAD)
+    repos.remove_tree(target)
+    assert not target.exists()
+    repos.remove_tree(target)  # already gone: not an error
+
+
+def test_windows_paths_and_file_urls_are_local_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from noesis.config import get_settings
+
+    monkeypatch.setenv("REPO_ALLOW_LOCAL", "true")
+    get_settings.cache_clear()
+    repo = tmp_path / "proj"
+    (repo / ".git").mkdir(parents=True)
+    assert repos.validate_source(str(repo)) == (str(repo.resolve()), True)
+    assert repos.validate_source(repo.as_uri()) == (str(repo.resolve()), True)
+    # A drive-letter path must be read as a path ("c" is not a URL scheme); it does not exist here, so it is refused as missing.
+    with pytest.raises(repos.RepoError, match="no git repository at that path"):
+        repos.validate_source("C:\\projects\\nothing-here")
+    with pytest.raises(repos.RepoError, match="only https://"):
+        repos.validate_source("ssh://example.com/x.git")

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 import tempfile
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
@@ -90,7 +89,7 @@ async def _make_room(workspace: Path, replace: bool) -> None:
     if workspace.exists() and any(workspace.iterdir()):
         if not replace:
             raise HTTPException(status.HTTP_409_CONFLICT, "this conversation's workspace already has files; pass replace=true to delete them first")
-        await asyncio.to_thread(shutil.rmtree, workspace)
+        await asyncio.to_thread(repos.remove_tree, workspace)
     elif workspace.exists():
         workspace.rmdir()
 
@@ -136,7 +135,7 @@ async def upload_repository(
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
         finally:
             if incoming.exists():
-                await asyncio.to_thread(shutil.rmtree, incoming, True)
+                await asyncio.to_thread(repos.remove_tree, incoming, quiet=True)
     info = await asyncio.to_thread(repos.describe, workspace)
     user = get_user(request)
     await audit.record_event(
@@ -171,7 +170,7 @@ async def detach_repository(request: Request, req_id: RequestID, conversation_id
     _refuse_while_running(request, conversation_id)
     if not (workspace / ".git").exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no repository is attached to this conversation")
-    await asyncio.to_thread(shutil.rmtree, workspace)
+    await asyncio.to_thread(repos.remove_tree, workspace)
     user = get_user(request)
     await audit.record_event(kind="repo.detached", action="remove", user_id=str(user.id), actor=request_actor(request), target=str(conversation_id))
     return ok_envelope({"attached": False}, request_id=req_id)

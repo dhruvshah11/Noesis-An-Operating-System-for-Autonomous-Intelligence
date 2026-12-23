@@ -254,7 +254,8 @@ async def test_mcp_sdk_rejects_a_bad_key(live: dict[str, str]) -> None:
 def _git(cwd: Any, *args: str) -> str:
     import subprocess
 
-    cmd = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main", *args]
+    # core.autocrlf=false: Git for Windows converts line endings by default, which would make these fixtures differ by platform.
+    cmd = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main", "-c", "core.autocrlf=false", *args]
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=True).stdout
 
 
@@ -266,14 +267,14 @@ def project(tmp_path: Any) -> Any:
         pytest.skip("git is not installed")
     repo = tmp_path / "calc"
     (repo / "docs").mkdir(parents=True)
-    (repo / "README.md").write_text("# calc\n")
-    (repo / "docs" / "notes.md").write_text("notes\n")
-    (repo / ".gitignore").write_text("secret.env\n")
+    (repo / "README.md").write_text("# calc\n", newline="\n")
+    (repo / "docs" / "notes.md").write_text("notes\n", newline="\n")
+    (repo / ".gitignore").write_text("secret.env\n", newline="\n")
     _git(repo, "init", "-q")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "initial")
-    (repo / "secret.env").write_text("TOKEN=do-not-send\n")  # ignored: must stay on this machine
-    (repo / "draft.txt").write_text("untracked but not ignored\n")
+    (repo / "secret.env").write_text("TOKEN=do-not-send\n", newline="\n")  # ignored: must stay on this machine
+    (repo / "draft.txt").write_text("untracked but not ignored\n", newline="\n")
     return repo
 
 
@@ -336,7 +337,7 @@ def test_noesis_code_works_when_everything_sits_in_one_folder(live: dict[str, st
         pytest.skip("git is not installed")
     repo = tmp_path / "nested"
     (repo / "src").mkdir(parents=True)
-    (repo / "src" / "notes.md").write_text("notes\n")
+    (repo / "src" / "notes.md").write_text("notes\n", newline="\n")
     _git(repo, "init", "-q")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "initial")
@@ -345,7 +346,7 @@ def test_noesis_code_works_when_everything_sits_in_one_folder(live: dict[str, st
     assert (repo / "mathx.py").exists() and (repo / "src" / "notes.md").exists()
 
     # a patch saved by an earlier run is not sent as part of the project
-    (repo / client_cli.PATCH_NAME).write_text("old patch\n")
+    (repo / client_cli.PATCH_NAME).write_text("old patch\n", newline="\n")
     _archive, packed, _skipped = client_cli.pack(repo)
     assert packed == 3, "src/notes.md, mathx.py and tests/test_mathx.py; not the saved patch"
 
@@ -359,8 +360,8 @@ def test_a_patch_is_inspected_here_before_it_is_applied(tmp_path: Any) -> None:
         pytest.skip("git is not installed")
     repo = tmp_path / "r"
     repo.mkdir()
-    (repo / ".gitignore").write_text("build/\n")
-    (repo / "a.py").write_text("x = 1\n")
+    (repo / ".gitignore").write_text("build/\n", newline="\n")
+    (repo / "a.py").write_text("x = 1\n", newline="\n")
     _git(repo, "init", "-q")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "initial")
