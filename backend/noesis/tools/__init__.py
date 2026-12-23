@@ -1221,11 +1221,13 @@ class DBTool(ToolPort):
 class TestRunnerTool(ToolPort):
     """Run ``pytest`` (or one Python file) inside the workspace root.
 
+    The child runs through :mod:`noesis.tools.sandbox`: in Linux namespaces
+    (no network, own process tree, read-only filesystem outside the workspace)
+    where the host allows them, otherwise with resource limits only.
     The child process gets a scrubbed environment (no API keys or secrets
     from the server), its working directory is the workspace root, and it is
-    killed after ``timeout_s``.  This is process isolation, not a security
-    sandbox: deploy the backend in its container (as the compose files do) so
-    generated code cannot reach the host.
+    killed after ``timeout_s``.  ``SANDBOX_MODE=namespaces`` makes it refuse
+    to run generated code where namespace isolation is not available.
     """
 
     __test__ = False  # not a pytest test class despite the name
@@ -1287,21 +1289,18 @@ class TestRunnerTool(ToolPort):
             cmd = [sys.executable, str(target)]
         else:
             return ToolResult(success=False, exit_code=1, stderr=f"unknown operation {op!r}")
+        from noesis.config import get_settings
+        from noesis.tools import sandbox
+
         try:
-            proc = subprocess.run(  # fixed argv, no shell
-                cmd,
-                cwd=self._root,
-                env=self._env(),
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
+            proc, level = sandbox.run(cmd, workspace=self._root, env=self._env(), timeout=timeout, mode=get_settings().sandbox_mode)
         except subprocess.TimeoutExpired as exc:
             out = exc.stdout if isinstance(exc.stdout, str) else ""
             return ToolResult(success=False, exit_code=124, stdout=out[-self._max_out :], stderr=f"timed out after {timeout:g}s")
+        except sandbox.SandboxUnavailable as exc:
+            return ToolResult(success=False, exit_code=126, stderr=str(exc))
         # pytest exit code 5 = "no tests collected"
-        structured: dict[str, Any] = {"returncode": proc.returncode}
+        structured: dict[str, Any] = {"returncode": proc.returncode, "sandbox": level}
         if op == "pytest":
             m = re.search(r"(\d+) passed", proc.stdout)
             f = re.search(r"(\d+) failed", proc.stdout)

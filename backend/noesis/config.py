@@ -173,6 +173,9 @@ class Settings(LLMSettings, DatabaseSettings, SecuritySettings, ProviderCredenti
     # One local model on one GPU: running generations in parallel only makes
     # each slower.  Raise for hosted providers.
     max_concurrent_runs: Annotated[int, Field(ge=1, le=64)] = 1
+    # How generated code is run: "auto" (best isolation the host allows), "namespaces"
+    # (refuse to run it without Linux namespace isolation), "limits" or "off".
+    sandbox_mode: Literal["auto", "namespaces", "limits", "off"] = "auto"
     # Agent actions a person must approve first: comma-separated ``syscall:target[:operation]``
     # rules with ``*`` wildcards, e.g. "tool_invoke:web_fetch,tool_invoke:files:delete".  Empty = off.
     approval_required: str = ""
