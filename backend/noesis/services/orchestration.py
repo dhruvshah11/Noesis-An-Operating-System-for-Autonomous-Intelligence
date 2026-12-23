@@ -59,10 +59,15 @@ class Stage:
 class Orchestration:
     """Collects the stages of one run and announces them to listeners."""
 
-    def __init__(self, run_id: UUID, sink: EventSink | None = None) -> None:
+    def __init__(self, run_id: UUID, sink: EventSink | None = None, *, prior: list[dict[str, Any]] | None = None) -> None:
         self.run_id = run_id
         self._sink = sink
         self.stages: list[Stage] = []
+        # Stages that finished before a restart (a resumed run continues the same record).
+        known = {"id", "agent", "phase", "title", "kind", "status", "summary", "duration_ms", "step_id", "detail"}
+        for item in prior or []:
+            if item.get("status") in {"done", "skipped", "failed"}:
+                self.stages.append(Stage(**{k: v for k, v in item.items() if k in known}))
 
     async def _emit(self, kind: str, stage: Stage) -> None:
         if self._sink is None:

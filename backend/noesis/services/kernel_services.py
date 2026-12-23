@@ -169,6 +169,15 @@ class StepRunResult:
         d["status_code"] = int(self.status)
         return d
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> StepRunResult:
+        """Rebuild a result saved with :meth:`to_dict` (used when a run is resumed)."""
+        fields = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        fields["step_id"] = UUID(str(data["step_id"]))
+        code = data.get("status_code")
+        fields["status"] = TaskStatus(code) if isinstance(code, int) else TaskStatus[str(data["status"])]
+        return cls(**fields)
+
 
 @dataclass(slots=True)
 class RunOutcome:
@@ -873,11 +882,14 @@ class AgentSvc:
         run_id: UUID | None = None,
         on_event: EventSink | None = None,
         orchestration: Orchestration | None = None,
+        completed: list[StepRunResult] | None = None,
     ) -> RunOutcome:
         """Dispatch the plan, run every step, then write, judge, critique and sign off the answer.
 
         Every part is done by one of the twelve agent types and recorded as a
         stage of ``orchestration`` (created here when the caller has none).
+        ``completed`` holds the results of steps that finished before a
+        restart: those steps are not run again.
         """
         loop = asyncio.get_running_loop()
         started = time.perf_counter()
@@ -886,16 +898,28 @@ class AgentSvc:
         registry = self._tools or build_tool_registry(workspace)
         orch = orchestration or Orchestration(run_id, on_event)
         who: RunScope = {"run_id": run_id, "conversation_id": conversation_id, "user_id": user_id}
-        await self._emit(on_event, {"type": "run_started", "run_id": str(run_id), "plan": plan.model_dump(mode="json"), "llm": self.llm_enabled})
-        # Orchestrator: turn the plan's dependencies into the order the steps run in.
-        dispatch = await self._support(orch, OrchestratorAgent(), "plan", "Dispatch the plan to the specialists", {"plan": plan}, **who)
         by_id = {str(st.id): st for st in plan.steps}
+        already = {r.step_id: r for r in completed or [] if str(r.step_id) in by_id}
+        if completed is None:
+            await self._emit(on_event, {"type": "run_started", "run_id": str(run_id), "plan": plan.model_dump(mode="json"), "llm": self.llm_enabled})
+            # Orchestrator: turn the plan's dependencies into the order the steps run in.
+            dispatch = await self._support(orch, OrchestratorAgent(), "plan", "Dispatch the plan to the specialists", {"plan": plan}, **who)
+        else:
+            # Resuming: the plan was dispatched before the restart; work out the same order again.
+            dispatch = dict(OrchestratorAgent._dispatch_plan({}, plan).get("report") or {})
+            left = len(plan.steps) - len(already)
+            note = await orch.begin(AgentType.SUPERVISOR.value, "work", "Pick the run up after a restart")
+            await orch.end(note, "done", f"{len(already)} of {len(plan.steps)} step(s) were already finished; continuing with the remaining {left}.")
         order = [by_id[i] for i in dispatch.get("order") or [] if i in by_id]
         if len(order) != len(plan.steps):
             order = self._topological_order(plan)  # raises on circular dependencies
         results: dict[UUID, StepRunResult] = {}
         ordered: list[StepRunResult] = []
         for step in order:
+            if step.id in already:  # finished before the restart
+                results[step.id] = already[step.id]
+                ordered.append(already[step.id])
+                continue
             caps = self._required_caps(step)
             phase = "review" if step.assigned_agent == AgentType.REFLECTION else "work"
             stage = await orch.begin(step.assigned_agent.value, phase, step.description, kind="step", step_id=str(step.id))

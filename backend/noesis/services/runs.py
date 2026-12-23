@@ -25,6 +25,7 @@ from uuid import UUID, uuid4
 
 from noesis.kernel.kernel import set_acting
 from noesis.logging import get_logger
+from noesis.services import run_store
 from noesis.services.orchestration import Orchestration, RunScope
 from noesis.types import ConversationStatus, Message, MessageRole, PageParams
 
@@ -48,6 +49,9 @@ class RunRecord:
     user_id: str | None = None
     # How the caller authenticated: "session" or "api_key:<prefix>" (for the audit log).
     actor: str = "session"
+    seed: int | None = None
+    # Times this run was picked up again after a restart of the API.
+    resumes: int = 0
     # Earlier turns supplied by an API client that keeps its own history
     # (the OpenAI-compatible endpoint); conversations use their stored messages.
     context: str | None = None
@@ -115,6 +119,7 @@ class RunManager:
         self._sem = asyncio.Semaphore(max(1, max_concurrent))
         self._timeout_s = run_timeout_s
         self._records: OrderedDict[UUID, RunRecord] = OrderedDict()
+        self._stopping = False
 
     # -- queries -----------------------------------------------------------
 
@@ -148,7 +153,7 @@ class RunManager:
         context: str | None = None,
         actor: str = "session",
     ) -> RunRecord:
-        record = RunRecord(run_id=uuid4(), goal=goal, conversation_id=conversation_id, user_id=user_id, context=context, actor=actor)
+        record = RunRecord(run_id=uuid4(), goal=goal, conversation_id=conversation_id, user_id=user_id, context=context, actor=actor, seed=seed)
         self._records[record.run_id] = record
         while len(self._records) > self.MAX_RECORDS:
             oldest_id, oldest = next(iter(self._records.items()))
@@ -174,7 +179,84 @@ class RunManager:
             await asyncio.wait_for(asyncio.shield(record.task), timeout=timeout_s)
         return record
 
+    # -- persistence -------------------------------------------------------
+
+    MAX_RESUMES = 2
+    _CHECKPOINTS = frozenset({"queued", "run_started", "step_finished", "run_finished", "run_failed", "run_cancelled", "resumed"})
+
+    async def _save(self, record: RunRecord) -> None:
+        fields = {
+            "run_id": record.run_id,
+            "user_id": record.user_id,
+            "conversation_id": record.conversation_id,
+            "goal": record.goal,
+            "actor": record.actor,
+            "status": record.status,
+            "context": record.context,
+            "seed": record.seed,
+            "error": record.error,
+            "resumes": record.resumes,
+            "created_at": record.created_at,
+            "updated_at": record.updated_at,
+        }
+        await run_store.save(fields, record.events, record.outcome)
+
+    async def restore(self) -> dict[str, int]:
+        """Load recent runs from the database and pick up the ones a restart interrupted.
+
+        Called once at startup.  A finished run comes back exactly as it was.
+        A run that was in flight continues from its last finished step; one
+        that has already been resumed ``MAX_RESUMES`` times is marked failed
+        instead, so a run that crashes the server cannot do so forever.
+        """
+        loaded = resumed = gave_up = 0
+        for data in await run_store.load_recent(self.MAX_RECORDS):
+            if data["run_id"] in self._records:
+                continue
+            record = RunRecord(
+                run_id=data["run_id"],
+                goal=data["goal"],
+                conversation_id=data["conversation_id"],
+                user_id=data["user_id"],
+                actor=data["actor"] or "session",
+                seed=data["seed"],
+                resumes=data["resumes"],
+                context=data["context"],
+                status=data["status"],
+                created_at=data["created_at"],
+                updated_at=data["updated_at"],
+                events=data["events"],
+                outcome=data["outcome"],
+                error=data["error"],
+            )
+            for ev in record.events:
+                if ev.get("type") == "run_started":
+                    record.plan = ev.get("plan")
+                    record.steps_total = len((record.plan or {}).get("steps") or [])
+                elif ev.get("type") == "step_finished":
+                    record.steps_done += 1
+            self._records[record.run_id] = record
+            loaded += 1
+            if record.status in TERMINAL:
+                continue
+            if record.resumes >= self.MAX_RESUMES:
+                record.status = "failed"
+                record.error = f"interrupted by a restart {record.resumes + 1} times; not resumed again"
+                await self._publish(record, {"type": "run_failed", "run_id": str(record.run_id), "error": record.error})
+                await self._publish(record, {"type": "status", "run_id": str(record.run_id), "status": record.status})
+                gave_up += 1
+                continue
+            record.resumes += 1
+            await self._publish(record, {"type": "resumed", "run_id": str(record.run_id), "resumes": record.resumes, "steps_done": record.steps_done})
+            record.task = asyncio.create_task(self._run(record, record.seed, resume=True), name=f"noesis-run-{record.run_id.hex[:8]}")
+            resumed += 1
+        if loaded:
+            log.info("runs.restored", loaded=loaded, resumed=resumed, gave_up=gave_up)
+        return {"loaded": loaded, "resumed": resumed, "gave_up": gave_up}
+
     async def shutdown(self) -> None:
+        # Runs still going are left as they are in the database and continue after the next start.
+        self._stopping = True
         tasks = [r.task for r in self._records.values() if r.task is not None and not r.task.done()]
         for t in tasks:
             t.cancel()
@@ -229,6 +311,8 @@ class RunManager:
             record.current_step = None
         for q in list(record._listeners):
             q.put_nowait(event)
+        if etype in self._CHECKPOINTS:
+            await self._save(record)
 
     def _close_listeners(self, record: RunRecord) -> None:
         for q in list(record._listeners):
@@ -263,7 +347,28 @@ class RunManager:
         except Exception as exc:
             log.warning("runs.conversation_update_failed", error=str(exc)[:200])
 
-    async def _run(self, record: RunRecord, seed: int | None) -> None:
+    def _resume_point(self, record: RunRecord) -> tuple[Any, builtins.list[Any], builtins.list[dict[str, Any]]] | None:
+        """The saved plan, finished steps and finished stages of an interrupted run (``None``: start over)."""
+        from noesis.services.kernel_services import StepRunResult
+        from noesis.types import ExecutionPlan
+
+        if not record.plan:
+            return None
+        try:
+            plan = ExecutionPlan.model_validate(record.plan)
+            steps = [
+                StepRunResult.from_dict(e["step"]) for e in record.events if e.get("type") == "step_finished" and isinstance(e.get("step"), dict)
+            ]
+        except Exception as exc:
+            log.warning("runs.resume_unreadable", run_id=str(record.run_id), error=f"{type(exc).__name__}: {exc}"[:200])
+            return None
+        stages: dict[str, dict[str, Any]] = {}
+        for e in record.events:
+            if e.get("type") == "agent_finished" and isinstance(e.get("stage"), dict):
+                stages[str(e["stage"].get("id"))] = e["stage"]
+        return plan, steps, list(stages.values())
+
+    async def _run(self, record: RunRecord, seed: int | None, *, resume: bool = False) -> None:
         async def sink(event: dict[str, Any]) -> None:
             await self._publish(record, event)
 
@@ -273,40 +378,27 @@ class RunManager:
                 record.status = "planning"
                 await self._publish(record, {"type": "planning", "run_id": str(record.run_id)})
                 await self._set_conversation_status(record.conversation_id, ConversationStatus.ACTIVE)
-                orch = Orchestration(record.run_id, sink)
                 who: RunScope = {"run_id": record.run_id, "conversation_id": record.conversation_id, "user_id": record.user_id}
-                context = await self._conversation_context(record.conversation_id) or record.context
-                # Memory and RAG agents gather context for the planner.
-                for gathered in (
-                    await self._agents.recall_memories(orch, record.goal, **who),
-                    await self._agents.ground_in_documents(orch, record.goal, **who),
-                ):
-                    if gathered:
-                        context = f"{context}\n\n{gathered}" if context else gathered
-                stage = await orch.begin("planner", "plan", "Break the goal into steps")
-                try:
-                    report = await self._planner.plan_async(record.goal, seed=seed, conversation_id=record.conversation_id, context=context)
-                except BaseException:
-                    await orch.end(stage, "failed", "Planning did not finish.")
-                    raise
-                route = " → ".join(st.assigned_agent.value for st in sorted(report.plan.steps, key=lambda st: st.index))
-                await orch.end(stage, "done", f"{len(report.plan.steps)} step(s): {route}.")
-                outcome = await asyncio.wait_for(
-                    self._agents.execute(
-                        report.plan,
-                        conversation_id=record.conversation_id,
-                        user_id=record.user_id,
-                        run_id=record.run_id,
-                        on_event=sink,
-                        orchestration=orch,
-                    ),
-                    timeout=self._timeout_s,
-                )
+                saved = self._resume_point(record) if resume else None
+                if saved is not None:
+                    plan, done_steps, done_stages = saved
+                    record.status = "running"
+                    orch = Orchestration(record.run_id, sink, prior=done_stages)
+                    outcome = await asyncio.wait_for(
+                        self._agents.execute(plan, on_event=sink, orchestration=orch, completed=done_steps, **who),
+                        timeout=self._timeout_s,
+                    )
+                else:
+                    outcome = await self._plan_and_execute(record, seed, sink, who)
             record.outcome = outcome.to_dict()
             record.status = outcome.status
             conv_status = ConversationStatus.FAILED if outcome.status == "failed" else ConversationStatus.COMPLETED
             await self._set_conversation_status(record.conversation_id, conv_status, outcome.final_answer)
         except asyncio.CancelledError:
+            if self._stopping:
+                # The API is shutting down: leave the run as it is so the next start resumes it.
+                await self._save(record)
+                raise
             record.status = "cancelled"
             record.error = "cancelled"
             await self._publish(record, {"type": "run_cancelled", "run_id": str(record.run_id)})
@@ -329,8 +421,34 @@ class RunManager:
                     )
         finally:
             record.updated_at = datetime.now(UTC)
-            await self._publish(record, {"type": "status", "run_id": str(record.run_id), "status": record.status})
+            if not (self._stopping and record.status not in TERMINAL):
+                await self._publish(record, {"type": "status", "run_id": str(record.run_id), "status": record.status})
+                await self._save(record)
             self._close_listeners(record)
+
+    async def _plan_and_execute(self, record: RunRecord, seed: int | None, sink: Any, who: RunScope) -> Any:
+        """A run from the beginning: gather context, plan, then execute."""
+        orch = Orchestration(record.run_id, sink)
+        context = await self._conversation_context(record.conversation_id) or record.context
+        # Memory and RAG agents gather context for the planner.
+        for gathered in (
+            await self._agents.recall_memories(orch, record.goal, **who),
+            await self._agents.ground_in_documents(orch, record.goal, **who),
+        ):
+            if gathered:
+                context = f"{context}\n\n{gathered}" if context else gathered
+        stage = await orch.begin("planner", "plan", "Break the goal into steps")
+        try:
+            report = await self._planner.plan_async(record.goal, seed=seed, conversation_id=record.conversation_id, context=context)
+        except BaseException:
+            await orch.end(stage, "failed", "Planning did not finish.")
+            raise
+        route = " → ".join(st.assigned_agent.value for st in sorted(report.plan.steps, key=lambda st: st.index))
+        await orch.end(stage, "done", f"{len(report.plan.steps)} step(s): {route}.")
+        return await asyncio.wait_for(
+            self._agents.execute(report.plan, on_event=sink, orchestration=orch, **who),
+            timeout=self._timeout_s,
+        )
 
 
 __all__ = ["TERMINAL", "RunManager", "RunRecord"]

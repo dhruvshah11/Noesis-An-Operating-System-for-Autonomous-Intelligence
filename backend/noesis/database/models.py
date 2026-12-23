@@ -254,3 +254,29 @@ class AuditEntry(Base):
     trace_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class RunRow(Base):
+    """A run's state, saved at each checkpoint so it survives a restart of the API.
+
+    ``events_json`` holds the run's event stream; the plan, the finished
+    steps and the orchestration stages are all recovered from it.
+    """
+
+    __tablename__ = "runs"
+
+    run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    goal: Mapped[str] = mapped_column(Text, nullable=False)
+    actor: Mapped[str] = mapped_column(String(64), nullable=False, default="session")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    context: Mapped[str | None] = mapped_column(Text, nullable=True)
+    seed: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # How many times the run was picked up again after a restart.
+    resumes: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    events_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    outcome_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

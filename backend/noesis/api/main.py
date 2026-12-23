@@ -134,6 +134,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         max_concurrent=settings.max_concurrent_runs,
         run_timeout_s=settings.run_timeout_s,
     )
+    # Bring back recent runs and continue any that a restart interrupted.
+    await app.state.runs.restore()
 
     # Warm up the optional clients that are configured (first connection is
     # expensive); unset QDRANT_URL / REDIS_URL means the service is disabled.
