@@ -341,13 +341,29 @@ def create_app() -> FastAPI:
     app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     @app.middleware("http")
+    async def _refuse_oversized_uploads(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        """Turn away a project upload that declares itself too large before any of it is stored.
+
+        The route also counts the bytes it reads, but by then the form parser
+        has already spooled the body to disk.  (A client that sends no
+        Content-Length is only stopped by the route's own count.)
+        """
+        if request.method == "POST" and request.url.path.endswith("/repository/upload"):
+            limit = settings.repo_max_mb * 1024 * 1024 + 1024 * 1024  # room for the multipart framing
+            declared = request.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > limit:
+                body = {"ok": False, "data": None, "error": f"the upload is larger than {settings.repo_max_mb} MB (REPO_MAX_MB)"}
+                return JSONResponse(body, status_code=413)
+        return await call_next(request)
+
+    @app.middleware("http")
     async def _security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         """Headers every response should carry: no MIME sniffing, no framing, no referrer leaks."""
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
-        if request.url.path.startswith(("/v1/auth", "/v1/admin")):
+        if request.url.path.startswith(("/v1/auth", "/v1/backup")):
             response.headers.setdefault("Cache-Control", "no-store")
         return response
 

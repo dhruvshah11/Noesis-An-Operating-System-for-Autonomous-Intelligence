@@ -1,13 +1,12 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Cpu, Database, LogOut, RefreshCw, UserCircle } from "lucide-react";
+import { Cpu, Database, DatabaseBackup, LogOut, RefreshCw, UserCircle } from "lucide-react";
 import { toast } from "sonner";
 
 import { Card, ErrorBox, PageHeader, Spinner, StatusPill } from "@/components/common";
 import { DashboardShell } from "@/components/layout/DashboardShell";
 import { ApiKeysCard } from "@/components/settings/ApiKeysCard";
-import { UsersCard } from "@/components/settings/UsersCard";
 import { api } from "@/lib/api/client";
 import { API_BASE, errorMessage } from "@/lib/api/http";
 import { useAuth } from "@/lib/auth";
@@ -37,17 +36,30 @@ export default function SettingsPage(): JSX.Element {
     },
     onError: (err) => toast.error("Probe failed", { description: errorMessage(err) }),
   });
+  const backup = useMutation({
+    mutationFn: api.downloadBackup,
+    onSuccess: ({ blob, filename }) => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success("Backup downloaded", { description: "Keep it somewhere safe: it holds every account, conversation and the audit log." });
+    },
+    onError: (err) => toast.error("Could not create a backup", { description: errorMessage(err) }),
+  });
   const checks = ((health.data?.data ?? health.data?.meta) as { checks?: Record<string, { status: string; required?: boolean; latency_ms?: number; error?: string | null; detail?: string }> } | undefined)?.checks;
 
   return (
     <DashboardShell>
       <PageHeader eyebrow="Settings" title="Settings & system" description="Model connection, account, API keys for your own tools, and service health. Server-side configuration lives in environment variables (see the README)." />
       <div className="grid gap-6 xl:grid-cols-2">
-        <Card title={<span className="inline-flex items-center gap-2"><Cpu className="h-4 w-4" /> Language model</span>} actions={user?.is_admin ? (
+        <Card title={<span className="inline-flex items-center gap-2"><Cpu className="h-4 w-4" /> Language model</span>} actions={
           <button type="button" className="btn-ghost border border-ink-200 !py-1.5 text-xs dark:border-ink-800" onClick={() => probe.mutate()} disabled={probe.isPending}>
             <RefreshCw className={`h-3.5 w-3.5 ${probe.isPending ? "animate-spin" : ""}`} aria-hidden /> Re-check model
           </button>
-        ) : null}>
+        }>
           {llm.isLoading ? <Spinner /> : llm.isError ? <ErrorBox error={llm.error} /> : llm.data ? (
             <dl>
               <Row label="Status"><StatusPill status={llm.data.enabled ? "pass" : "degraded"} /> <span className="ml-2 text-ink-600 dark:text-ink-300">{llm.data.reason}</span></Row>
@@ -76,9 +88,8 @@ export default function SettingsPage(): JSX.Element {
             <dl>
               <Row label="Email">{user.email}</Row>
               <Row label="Name">{user.full_name ?? "—"}</Row>
-              <Row label="Role">{user.is_admin ? "Administrator" : "Member"}</Row>
               <Row label="Authentication">{status?.auth_mode === "disabled" ? "Disabled (single-user local mode)" : "Required (JWT)"}</Row>
-              <Row label="Registration">{status?.registration_open ? "Open" : "Closed — administrators add people under People"}</Row>
+              <Row label="Registration">{status?.registration_open ? "Open" : "Closed (set ALLOW_REGISTRATION=true on the server to let more people register)"}</Row>
             </dl>
           ) : <Spinner />}
           {status?.auth_mode !== "disabled" ? (
@@ -90,9 +101,14 @@ export default function SettingsPage(): JSX.Element {
 
         {ready ? <ApiKeysCard authDisabled={status?.auth_mode === "disabled"} /> : null}
 
-        {ready && user?.is_admin && status?.auth_mode !== "disabled" ? <UsersCard /> : null}
-
-        <Card title={<span className="inline-flex items-center gap-2"><Database className="h-4 w-4" /> Services</span>}>
+        <Card
+          title={<span className="inline-flex items-center gap-2"><Database className="h-4 w-4" /> Services</span>}
+          actions={
+            <button type="button" className="btn-ghost border border-ink-200 !py-1.5 text-xs dark:border-ink-800" onClick={() => backup.mutate()} disabled={backup.isPending} title="A copy of the whole database: every account's conversations, runs, memory and the audit log">
+              <DatabaseBackup className="h-3.5 w-3.5" aria-hidden /> {backup.isPending ? "Preparing…" : "Download backup"}
+            </button>
+          }
+        >
           {health.isLoading ? <Spinner /> : checks ? (
             <dl>
               {Object.entries(checks).map(([name, c]) => (

@@ -42,16 +42,15 @@ class CurrentUser:
     id: UUID
     email: str
     full_name: str | None
-    is_admin: bool
 
     @property
     def roles(self) -> tuple[str, ...]:
-        return ("admin", "user") if self.is_admin else ("user",)
+        # There is one kind of account.  Every signed-in account may use the
+        # system-level functions; each account's own data stays its own.
+        return ("user",)
 
     def can_access(self, owner_id: str | UUID | None) -> bool:
-        """Admins see everything; users only what they own (or unowned legacy rows)."""
-        if self.is_admin:
-            return True
+        """An account sees what it owns."""
         if owner_id is None or owner_id == "":
             return False
         return str(owner_id) == str(self.id)
@@ -79,18 +78,18 @@ async def user_repo(request: Request) -> UserRepositoryPort:
 
 
 def _to_current(u: User) -> CurrentUser:
-    return CurrentUser(id=u.id, email=u.email, full_name=u.full_name, is_admin=u.is_admin)
+    return CurrentUser(id=u.id, email=u.email, full_name=u.full_name)
 
 
 async def ensure_local_user(repo: UserRepositoryPort) -> User:
     existing = await repo.get(LOCAL_USER_ID)
     if existing is not None:
         return existing
-    return await repo.create(User(id=LOCAL_USER_ID, email=LOCAL_USER_EMAIL, full_name="Local admin", is_admin=True))
+    return await repo.create(User(id=LOCAL_USER_ID, email=LOCAL_USER_EMAIL, full_name="Local user"))
 
 
 async def bootstrap_admin(repo: UserRepositoryPort) -> None:
-    """Create the env-configured admin once (idempotent)."""
+    """Create the account configured with ADMIN_EMAIL / ADMIN_PASSWORD once (idempotent)."""
     s = get_settings()
     if s.auth_mode == "disabled":
         await ensure_local_user(repo)
@@ -101,7 +100,7 @@ async def bootstrap_admin(repo: UserRepositoryPort) -> None:
     if await repo.get_by_email(email) is not None:
         return
     pw = s.admin_password.get_secret_value()
-    await repo.create(User(email=email, full_name="Administrator", is_admin=True, hashed_password=PasswordHasher().hash(pw)))
+    await repo.create(User(email=email, full_name="Owner", hashed_password=PasswordHasher().hash(pw)))
     log.info("auth.admin_bootstrapped", email=email)
 
 
@@ -180,13 +179,6 @@ def require_scope(*any_of: str) -> Callable[[Request], Awaitable[None]]:
     return check
 
 
-async def admin_user(request: Request, authorization: str | None = Header(default=None)) -> CurrentUser:
-    user = await current_user(request, authorization)
-    if not user.is_admin:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "admin role required")
-    return user
-
-
 def get_user(request: Request) -> CurrentUser:
     """Read the user a router-level ``Depends(current_user)`` already resolved."""
     user = getattr(request.state, "user", None)
@@ -198,7 +190,6 @@ def get_user(request: Request) -> CurrentUser:
 __all__ = [
     "LOCAL_USER_ID",
     "CurrentUser",
-    "admin_user",
     "bootstrap_admin",
     "current_user",
     "ensure_local_user",

@@ -112,7 +112,7 @@ def test_kernel_denials_are_recorded(test_client: TestClient) -> None:
     assert "memory_write" in denied[0]["detail"].lower()
 
 
-def test_users_see_their_own_entries_and_admins_can_see_all(test_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_accounts_see_their_own_entries_and_may_ask_for_the_whole_log(test_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     from noesis.config import get_settings
 
     monkeypatch.setenv("ALLOW_REGISTRATION", "true")
@@ -127,8 +127,8 @@ def test_users_see_their_own_entries_and_admins_can_see_all(test_client: TestCli
     assert len(bob_view) == 1 and "bob-key" in bob_view[0]
 
     assert len(_entries(test_client, kind="key.created", **{"all": "true"})) == 2
-    assert test_client.get("/v1/audit", params={"all": "true"}, headers=bob).status_code == 403
-    assert test_client.get("/v1/audit/export", params={"all": "true"}, headers=bob).status_code == 403
+    assert len(_entries(test_client, headers=bob, kind="key.created", **{"all": "true"})) == 2, "the log records the whole installation"
+    assert test_client.get("/v1/audit/export", params={"all": "true"}, headers=bob).status_code == 200
     assert test_client.get("/v1/audit/verify", headers=bob).json()["data"]["ok"] is True
 
 

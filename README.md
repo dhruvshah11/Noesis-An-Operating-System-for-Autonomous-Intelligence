@@ -51,7 +51,7 @@ Set `SECRET_KEY` in `.env` (generate one with `openssl rand -hex 32`), then:
 docker compose up -d --build
 ```
 
-Open <http://localhost:3000>. The first visit creates the administrator account (or set `ADMIN_EMAIL` / `ADMIN_PASSWORD` in `.env`). The `ollama-pull` service downloads `qwen2.5-coder:7b` and `nomic-embed-text` in the background; the API picks the model up automatically when the download finishes (Settings shows the status).
+Open <http://localhost:3000>. The first visit creates your account (or set `ADMIN_EMAIL` / `ADMIN_PASSWORD` in `.env`). The `ollama-pull` service downloads `qwen2.5-coder:7b` and `nomic-embed-text` in the background; the API picks the model up automatically when the download finishes (Settings shows the status).
 
 NVIDIA GPU on a Linux/Windows machine:
 
@@ -157,7 +157,7 @@ Runnable versions of all of this are in [`examples/`](examples/). The interopera
 
 <p align="center"><img src="docs/assets/audit.png" alt="The Audit log page: entry counts, chain verification with the head hash, and the list of agent actions attributed to an API key" width="820"></p>
 
-Every kernel syscall, allowed or denied, is written to the `audit_log` table with the user, the agent, the target, the outcome and **how the user was acting**: a dashboard session or a particular API key. Key creation, key revocation and requests refused for a missing scope are recorded too. The log survives restarts; the dashboard's **Audit log** page shows it, filters it, and exports it as JSON Lines. Users see their own entries, administrators can see everyone's.
+Every kernel syscall, allowed or denied, is written to the `audit_log` table with the user, the agent, the target, the outcome and **how the user was acting**: a dashboard session or a particular API key. Key creation, key revocation and requests refused for a missing scope are recorded too. The log survives restarts; the dashboard's **Audit log** page shows it, filters it, and exports it as JSON Lines. You see your own entries, and can switch to the entries of all accounts.
 
 Entries are chained: each stores the SHA-256 of its own fields plus the hash of the entry before it. **Verify chain** recomputes the chain and names the first entry that was edited, removed or inserted. The hash is plain SHA-256 over documented fields, so an export can be checked without Noesis.
 
@@ -173,7 +173,7 @@ A capability says an agent *may* do something. A gate adds that a person must al
 APPROVAL_REQUIRED=tool_invoke:web_fetch,tool_invoke:files:delete
 ```
 
-When an agent makes a matching call, the kernel pauses it and every dashboard page shows a banner with what exactly the agent wants to do and who started the run. The user the agent works for, or an administrator, approves or denies. No answer within `APPROVAL_TIMEOUT_S` (default 300 seconds) is a denial. Deciding needs a dashboard session, so an API key cannot approve its own request. Requests and decisions are in the audit log. Gates are off by default.
+When an agent makes a matching call, the kernel pauses it and every dashboard page shows a banner with what exactly the agent wants to do and who started the run. The user the agent works for approves or denies. No answer within `APPROVAL_TIMEOUT_S` (default 300 seconds) is a denial. Deciding needs a dashboard session, so an API key cannot approve its own request. Requests and decisions are in the audit log. Gates are off by default.
 
 ## An offline software engineer
 
@@ -186,7 +186,7 @@ export NOESIS_API_KEY=nsk_...        # a full-access key from Settings → API k
 noesis code "with_tax subtracts the tax instead of adding it; fix it and add a test"
 ```
 
-The command sends the project to your Noesis as a zip (tracked files and untracked files that are not ignored; ignored files such as `.env` stay where they are), prints each agent's stage as it happens, then checks the patch with `git apply --check` and applies it to your working tree. Nothing is committed: review with `git diff`. `--no-apply` only saves `noesis-changes.patch`; `--server` points at a Noesis on another machine, for example your Jetson.
+The command sends the project to your Noesis as a zip (tracked files and untracked files that are not ignored; ignored files such as `.env` stay where they are), prints each agent's stage as it happens, then inspects the patch on your machine and applies it to your working tree. A patch that does not apply cleanly, creates a symbolic link, or writes files your `.gitignore` hides is saved as `noesis-changes.patch` instead of being applied. Nothing is committed: review with `git diff`. `--no-apply` only saves `noesis-changes.patch`; `--server` points at a Noesis on another machine, for example your Jetson.
 
 **From the dashboard**, the **Repository** card in a chat takes a project three ways:
 
@@ -202,7 +202,7 @@ What happens in a run:
 - The reviewing agent reads the actual `git diff`, not just the other agents' summaries.
 - The chat shows which files changed, the run page shows the diff, and **Download patch** gives you a file that `git apply` accepts. Nothing is pushed anywhere.
 
-Guard rails: archives are unpacked defensively (no absolute paths, no `..`, no links, at most `REPO_MAX_MB` and 20,000 files). Agents cannot write into `.git`, and git itself only ever runs inside the sandbox. An existing file is replaced whole only if the model was shown all of it, so a large file cannot be overwritten by a fragment.
+Guard rails: archives are unpacked defensively (no absolute paths, no `..`, no links or special files, ordinary deflate compression only, at most `REPO_MAX_MB` actually written and 20,000 files), and a failed upload leaves the previous project in place. Agents cannot write into `.git`. Git only ever runs inside the sandbox and reads no configuration from the project or the service account, so a `.gitconfig` in a project is just a file. An existing file is replaced whole only if the model was shown all of it, so a large file cannot be overwritten by a fragment.
 
 What to expect today: this is aimed at Python projects with pytest tests. Tests run with the packages installed in the Noesis environment, so a project that needs other dependencies will fail to import them. How good the changes are depends on your model; the tests and the review are the check. `CODING_MAX_FILE_CHARS` (6,000 characters by default, sized for small local models) decides which files are shown whole; raise it together with your model's context window.
 
@@ -218,15 +218,11 @@ Tests and generated code run through a sandbox that uses the best isolation the 
 
 Inside Docker the default is `limits`, because Docker's default seccomp profile blocks the system calls that namespaces need. To get `namespaces` there, allow them for the backend container (for example `security_opt: ["seccomp=unconfined"]` in the compose file); that loosens the container's own confinement, so it is your call. `SANDBOX_MODE=namespaces` makes Noesis refuse to run generated code unless namespace isolation is available.
 
-## People and backup
+## Accounts and backup
 
-With `ALLOW_REGISTRATION=false` (the default) only the first account can register. After that, an administrator adds people in **Settings → People**: create an account with an initial password, make someone an administrator, or disable an account. Disabling takes effect at once for that person's sessions and API keys. You cannot disable or demote your own account, so there is always an administrator left.
+There is one kind of account. With `ALLOW_REGISTRATION=false` (the default) only the first account can register, which suits a box with one owner; set it to `true` to let more people create accounts. Each account sees only its own conversations, documents, memory, runs and approval requests. Functions that concern the whole installation are open to every signed-in account: re-checking the model, the usage figures, the audit log of all accounts, and the backup. So only open registration to people you would trust with the whole box.
 
-<img src="docs/assets/people.png" alt="The People card in Settings: three accounts with their roles, buttons to make someone an administrator or disable them, a Download backup button, and a form to add a person" width="520">
-
-**Download backup** on the same card gives a consistent copy of the SQLite database (accounts, conversations, runs, memory, audit log), taken with SQLite's online backup while the server keeps running. To restore, stop Noesis and put the file where `DATABASE_URL` points. Uploaded workspaces under `WORKSPACE_ROOT` are files on disk and are not in this backup.
-
-Both are for a signed-in administrator only; an API key cannot do either. Every account change and backup download is written to the audit log.
+**Settings → Services → Download backup** gives a consistent copy of the SQLite database (every account's conversations, runs, memory, and the audit log), taken with SQLite's online backup while the server keeps running. It needs a signed-in session; an API key cannot download it, and each download is written to the audit log. To restore, stop Noesis and put the file where `DATABASE_URL` points. Workspaces under `WORKSPACE_ROOT` are files on disk and are not in this backup.
 
 ## How a run works
 
@@ -336,7 +332,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to propose a change.
 - **Runtime** (`backend/noesis/services/`): `kernel_services.py` (plan execution, synthesis, verdict), `runs.py` (background runs + SSE), `knowledge.py` (documents, chunks, hybrid retrieval, memory), `assistant.py` (grounded chat and tool sessions for the OpenAI-compatible API and MCP), `llm_setup.py` (model probe).
 - **Integrations** (`backend/noesis/api/routes/`): `openai_compat.py`, `mcp_server.py`, `v1_keys.py`.
 - **Storage**: SQLite by default (Postgres via `DATABASE_URL`), migrations in `backend/alembic/`. No vector database is required; Qdrant and Redis are optional.
-- **Auth**: users in the database; the first account is admin; JWT access + refresh tokens for the dashboard, hashed personal API keys with scopes and optional expiry for programs; every resource route is scoped to its owner.
+- **Auth**: users in the database, one kind of account; JWT access + refresh tokens for the dashboard, hashed personal API keys with scopes and optional expiry for programs; every resource route is scoped to its owner.
 - **Safety** (`backend/noesis/services/approvals.py`, `backend/noesis/tools/sandbox.py`): approval gates in the kernel's syscall path, and the namespace sandbox that tests, generated code and git run in.
 - **Durability** (`backend/noesis/services/run_store.py`): runs are saved at each checkpoint and restored, or resumed, at startup.
 - **Audit** (`backend/noesis/services/audit.py`): the kernel hands every syscall span to one background writer, which appends it to the hash-chained `audit_log` table.
@@ -351,8 +347,8 @@ All settings are environment variables (or `backend/.env`).
 |---|---|---|
 | `SECRET_KEY` | — (required in production) | Signs login tokens |
 | `AUTH_MODE` | `required` | `disabled` = single-user mode for a trusted machine only |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | empty | Create the admin at startup (unattended installs) |
-| `ALLOW_REGISTRATION` | `false` | Self-registration after the first account |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | empty | Create the first account at startup (unattended installs) |
+| `ALLOW_REGISTRATION` | `false` | Let more people register after the first account |
 | `LLM_MODE` | `auto` | `auto`: use the model when reachable · `on` · `off`: heuristics only |
 | `DEFAULT_PROVIDER` / `DEFAULT_MODEL` | `ollama` / `qwen2.5-coder:7b` | Chat model |
 | `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` | `ollama` / `nomic-embed-text` | Embeddings (without them retrieval is BM25-only) |
@@ -381,7 +377,7 @@ OpenAPI docs at `/docs` when `APP_ENV` is not `production`. Routes are under `/v
 | API keys | `GET/POST /auth/api-keys` (`scopes`, `expires_in_days`), `DELETE /auth/api-keys/{id}` (dashboard session only: a key cannot manage keys) |
 | Approvals | `GET /approvals` (`all`, `history`), `POST /approvals/{id}` (dashboard session only) |
 | Repository | `GET/POST/DELETE /conversations/{id}/repository`, `POST /conversations/{id}/repository/upload` (zip), `GET /conversations/{id}/repository/diff` |
-| Administration | `GET/POST /admin/users`, `PATCH /admin/users/{id}`, `GET /admin/backup` (administrator's dashboard session only) |
+| Backup | `GET /backup` (dashboard session only: a key cannot download the database) |
 | Audit log | `GET /audit` (`outcome`, `kind`, `actor`, `before_seq`, `all`), `GET /audit/verify`, `GET /audit/export` |
 | OpenAI-compatible | `GET /models`, `POST /chat/completions` |
 | MCP | `POST /mcp` (not under `/v1`) |
@@ -401,6 +397,7 @@ The benchmark harnesses live in `backend/scripts/` (HumanEval and MBPP graded by
 - A run interrupted by a restart continues from its last finished step; the step that was in progress runs again, and approval requests that were waiting are asked again. A run that is interrupted three times is marked failed.
 - Repository work targets Python projects with pytest and needs the project's dependencies to be present in the Noesis environment. `noesis code` sends files up to 5 MB each and does not delete or rename files through a patch it cannot apply cleanly; it saves the patch instead.
 - The backup download covers the built-in SQLite database only, not workspaces on disk or an external database.
+- Accounts are equals: there is no administrator, no way to disable an account from the dashboard, and any signed-in account can download the backup.
 - Inside Docker the sandbox runs at the `limits` level unless you allow user namespaces for the container.
 - One run at a time by default (`MAX_CONCURRENT_RUNS=1`), which is what a single GPU can serve.
 - Small local models make mistakes. The tests the coding agent runs are the check; read the verdict, not just the answer.

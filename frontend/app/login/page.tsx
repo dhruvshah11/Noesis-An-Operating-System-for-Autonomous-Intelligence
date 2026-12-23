@@ -57,10 +57,10 @@ function LoginForm(): JSX.Element {
         </h1>
         <p className="mt-1 text-sm text-ink-500 dark:text-ink-400">
           {firstRun
-            ? "No accounts exist yet. The account you create now becomes the administrator."
+            ? "No accounts exist yet. Create the first one to start."
             : mode === "register"
               ? "Registration is open on this instance."
-              : "Use the account your administrator gave you."}
+              : "Sign in with your Noesis account."}
         </p>
       </div>
       {mode === "register" ? (
@@ -93,7 +93,7 @@ function LoginForm(): JSX.Element {
         </p>
       ) : null}
       <button type="submit" className="btn-primary w-full" disabled={busy}>
-        {busy ? "Please wait…" : mode === "register" ? (firstRun ? "Create admin account" : "Create account") : "Sign in"}
+        {busy ? "Please wait…" : mode === "register" ? "Create account" : "Sign in"}
       </button>
       {!firstRun && canRegister ? (
         <button type="button" className="btn-ghost w-full text-xs" onClick={() => setMode(mode === "signin" ? "register" : "signin")}>

@@ -225,6 +225,37 @@ _ALPHANUM_SAFE = set(string.ascii_letters + string.digits + "_-./")
 _SHELL_SAFE = set(string.ascii_letters + string.digits + "_-./ :@")
 
 
+def is_git_dir(part: str) -> bool:
+    """True for a path component that names git's own directory on any filesystem.
+
+    Case-insensitive filesystems (macOS, Windows) open ``.GIT`` as ``.git``,
+    and Windows also ignores trailing dots and spaces.
+    """
+    return part.rstrip(" .").casefold() == ".git"
+
+
+def git_env() -> dict[str, str]:
+    """Environment for running git on content that is not trusted.
+
+    Git executes commands named in its configuration (filters, hooks, pagers,
+    external diff).  A workspace is somebody else's content, so no
+    configuration outside the repository's own ``.git`` may be read: not a
+    ``.gitconfig`` in the workspace (which a home directory pointing there
+    would make "global"), and not the service user's.
+    """
+    return {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": "/nonexistent",
+        "XDG_CONFIG_HOME": "/nonexistent",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ATTR_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "LC_ALL": "C",
+    }
+
+
 def _is_safe_path(allow_root: Path, requested: str) -> Path:
     """Refuse any path-traversal / absolute-escape / symlinks across tools."""
     allow = allow_root.resolve()
@@ -661,7 +692,11 @@ class FilesTool(ToolPort):
                     for p in sorted(target.rglob("*"))
                     if p.is_file() and not (skip & set(p.relative_to(self._root).parts))
                 ]
-            return ToolResult(success=True, exit_code=0, stdout="\n".join(rows[:500]), structured={"count": len(rows)})
+            try:
+                limit = max(1, min(int(args.get("limit") or 500), 20_000))
+            except (TypeError, ValueError):
+                limit = 500
+            return ToolResult(success=True, exit_code=0, stdout="\n".join(rows[:limit]), structured={"count": len(rows)})
         if op == "list":
             try:
                 target = _is_safe_path(self._root, args.get("path", "."))
@@ -684,23 +719,24 @@ class FilesTool(ToolPort):
             target = _is_safe_path(self._root, rel)
         except ValueError as exc:
             return ToolResult(success=False, exit_code=13, stderr=str(exc))
-        if op in {"write", "mkdir", "delete"} and ".git" in target.relative_to(self._root.resolve()).parts:
+        if op in {"write", "mkdir", "delete"} and any(is_git_dir(part) for part in target.relative_to(self._root.resolve()).parts):
             # Git runs commands named in its own files (hooks, config); an agent must not be able to plant one.
             return ToolResult(success=False, exit_code=13, stderr="the .git directory is managed by git and cannot be changed")
         with self._lock:
             if op == "read":
                 if not target.is_file():
                     return ToolResult(success=False, exit_code=2, stderr=f"not a file: {target}")
+                raw = target.read_bytes()
                 try:
-                    data = target.read_text(encoding="utf-8")
+                    data = raw.decode("utf-8")  # no newline translation: a CRLF file stays CRLF
                 except UnicodeDecodeError:
-                    data = target.read_bytes().hex()
+                    data = raw.hex()
                 return ToolResult(success=True, exit_code=0, stdout=data)
             if op == "write":
                 content = args.get("content", "") or ""
                 content = content if isinstance(content, str) else json.dumps(content)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
+                target.write_bytes(content.encode("utf-8"))  # exactly as given: no newline translation
                 return ToolResult(
                     success=True,
                     exit_code=0,
@@ -1356,10 +1392,9 @@ class GitTool(ToolPort):
         from noesis.config import get_settings
         from noesis.tools import sandbox
 
-        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self._root), "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
         try:
             proc, _level = sandbox.run(
-                ["git", *self._SAFE, *args], workspace=self._root, env=env, timeout=self._timeout_s, mode=get_settings().sandbox_mode
+                ["git", *self._SAFE, *args], workspace=self._root, env=git_env(), timeout=self._timeout_s, mode=get_settings().sandbox_mode
             )
         except subprocess.TimeoutExpired:
             return 124, "", f"git timed out after {self._timeout_s:g}s"
@@ -1395,7 +1430,8 @@ class GitTool(ToolPort):
         if op == "status":
             listing = "\n".join(f"{f['path']} (+{f['added']} -{f['removed']})" for f in files) or "no changes"
             return ToolResult(success=True, stdout=listing, structured=stat)
-        code, patch, err = self._git("diff", "--no-ext-diff", "--no-textconv", "HEAD")
+        # --binary: without it a binary file makes the whole patch unusable for `git apply`.
+        code, patch, err = self._git("diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD")
         if code != 0:
             return ToolResult(success=False, exit_code=code, stderr=err.strip()[:500] or "git diff failed")
         truncated = len(patch) > self._max_patch
@@ -1490,4 +1526,6 @@ __all__ = [
     "ToolResult",
     "WeatherTool",
     "WebFetchTool",
+    "git_env",
+    "is_git_dir",
 ]

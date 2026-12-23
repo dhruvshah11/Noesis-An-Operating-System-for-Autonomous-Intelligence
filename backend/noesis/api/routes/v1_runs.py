@@ -102,7 +102,7 @@ async def list_runs(
 
     mgr = _manager(request)
     user = get_user(request)
-    rows = mgr.list(limit=limit, conversation_id=conversation_id, user_id=None if user.is_admin else str(user.id))
+    rows = mgr.list(limit=limit, conversation_id=conversation_id, user_id=str(user.id))
     return ok_envelope([r.summary() for r in rows], request_id=req_id, meta={"active": len(mgr.active())})
 
 
@@ -302,11 +302,7 @@ async def llm_status(request: Request, req_id: RequestID) -> APIEnvelope[object]
 
 @router.post("/llm/probe", response_model=APIEnvelope)
 async def llm_probe(request: Request, req_id: RequestID) -> APIEnvelope[object]:
-    from noesis.api.auth import get_user
     from noesis.config import get_settings
-
-    if not get_user(request).is_admin:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "admin role required")
     from noesis.services.llm_setup import configure_llm
 
     kernel = getattr(request.app.state, "kernel", None)

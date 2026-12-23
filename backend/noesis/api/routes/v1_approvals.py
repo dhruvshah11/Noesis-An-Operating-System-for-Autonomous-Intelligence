@@ -34,14 +34,11 @@ def _gate(request: Request) -> ApprovalGate:
 async def list_approvals(
     request: Request,
     req_id: RequestID,
-    everyone: Annotated[bool, Query(alias="all")] = False,
     history: Annotated[bool, Query(description="Include requests that were already decided.")] = False,
 ) -> APIEnvelope[object]:
-    """Requests waiting for the caller (administrators may ask for everyone's with ``all=true``)."""
+    """Requests waiting for the caller: the actions of their own runs."""
     gate, user = _gate(request), get_user(request)
-    if everyone and not user.is_admin:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "only an administrator can see every user's approval requests")
-    rows = gate.listing(user_id=None if everyone else str(user.id), pending_only=not history)
+    rows = gate.listing(user_id=str(user.id), pending_only=not history)
     return ok_envelope(rows, request_id=req_id, meta={"enabled": gate.enabled, "rules": gate.describe_rules(), "timeout_s": gate.timeout_s})
 
 
@@ -52,7 +49,7 @@ async def decide_approval(request: Request, req_id: RequestID, approval_id: str,
         raise HTTPException(status.HTTP_403_FORBIDDEN, "sign in to approve or deny; an API key cannot do this")
     gate, user = _gate(request), get_user(request)
     item = gate.get(approval_id)
-    if item is None or not (user.is_admin or item.user_id == str(user.id)):
+    if item is None or item.user_id != str(user.id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "approval request not found")
     decided = await gate.decide(approval_id, approve=body.approve, decided_by=user.email)
     if decided is None:

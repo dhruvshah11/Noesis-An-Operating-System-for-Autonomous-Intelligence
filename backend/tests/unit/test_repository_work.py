@@ -309,7 +309,7 @@ def test_edits_must_match_exactly_one_place(tmp_path: Path) -> None:
         ],
         {},
     )
-    assert [p.proposed for p in applied] == ["z = 20\n", "last = 30"]
+    assert applied == ["a.py"]
     assert (tmp_path / "a.py").read_text() == "x = 1\ny = 1\nz = 20\nlast = 30\n"
     assert failures == [
         'a.py: the "find" text occurs 2 times; include more surrounding lines so it is unique',
@@ -444,3 +444,203 @@ def test_the_reviewer_is_shown_the_real_diff(client: TestClient, origin: Path) -
     review = next(p for system, p in port.calls if "reflection agent" in system)
     assert "The actual changes to the repository (git diff):" in review
     assert "-    return amount - amount * rate" in review and "+    return amount + amount * rate" in review
+
+
+# ---------------------------------------------------------------------------
+# Regressions found in review
+# ---------------------------------------------------------------------------
+
+
+def _agent_ctx(root: Path) -> Any:
+    from noesis.agents.core import AgentRunContext
+    from noesis.kernel.capabilities import Capability, CapabilityOp
+    from noesis.services.kernel_services import build_tool_registry, mint_token
+
+    caps = tuple(Capability(op=op) for op in CapabilityOp)
+    return AgentRunContext(token=mint_token(subject="t"), capabilities=caps, tools=build_tool_registry(root))
+
+
+def test_an_archive_cannot_make_git_run_a_command(test_client: TestClient) -> None:
+    """A .gitconfig in the project is content, not configuration: its filter must never execute."""
+    conv = _conversation(test_client)
+    workspace = test_client.app.state.services[1].workspace_for(conv)  # type: ignore[attr-defined]
+    archive = _zip(
+        {
+            "app.py": "x = 1\n",
+            ".gitattributes": "* filter=x\n",
+            ".gitconfig": '[filter "x"]\n\tclean = "sh -c \'echo ran > ran.txt; cat\'"\n',
+        }
+    )
+    assert _upload_zip(test_client, conv, archive).status_code == 201
+    assert not (workspace / "ran.txt").exists(), "importing must not execute anything the archive names"
+    (workspace / "app.py").write_text("x = 2\n")
+    patch = test_client.get(f"/v1/conversations/{conv}/repository/diff")
+    assert patch.status_code == 200 and "+x = 2" in patch.text
+    assert not (workspace / "ran.txt").exists(), "nor may a later diff"
+
+
+def test_git_is_never_given_configuration_from_outside_the_repository() -> None:
+    from noesis.tools import git_env, is_git_dir
+
+    env = git_env()
+    assert env["GIT_CONFIG_GLOBAL"] == env["GIT_CONFIG_SYSTEM"] == "/dev/null"
+    assert env["HOME"] == env["XDG_CONFIG_HOME"] == "/nonexistent" and env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert all(is_git_dir(name) for name in (".git", ".GIT", ".Git", ".git.", ".git ", ".GIT. ."))
+    assert not any(is_git_dir(name) for name in (".github", "git", ".gitignore", ".gitattributes", "x.git"))
+
+
+def test_archives_that_cannot_be_unpacked_are_refused_cleanly(test_client: TestClient) -> None:
+    import io
+    import zipfile
+
+    conv = _conversation(test_client)
+    workspace = test_client.app.state.services[1].workspace_for(conv)  # type: ignore[attr-defined]
+    clash = _zip({"a": "a file\n", "a/b.py": "x = 1\n"})
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_BZIP2) as zf:
+        zf.writestr("big.py", "x = 1\n" * 1000)
+    special = _zip({"ok.py": "x = 1\n", "pipe": ""})
+    cases = {"clash": (clash, "could not be unpacked"), "bzip2": (buffer.getvalue(), "compression method"), "upper-case .GIT": (None, "")}
+    for label, (data, reason) in cases.items():
+        if data is None:
+            continue
+        r = _upload_zip(test_client, conv, data)
+        assert r.status_code == 422 and reason in r.json()["error"], (label, r.text)
+        assert not workspace.exists() or not any(workspace.iterdir()), f"{label}: nothing is left behind"
+    assert _upload_zip(test_client, conv, special).status_code == 201
+
+    # a ".GIT" folder is git's own directory on case-insensitive disks: never unpacked, under any spelling
+    conv2 = _conversation(test_client)
+    sneaky = _zip({"app.py": "x = 1\n", ".GIT/hooks/pre-commit": "#!/bin/sh\n", "sub/.git /config": "[core]\n"})
+    assert _upload_zip(test_client, conv2, sneaky).status_code == 201
+    workspace2 = test_client.app.state.services[1].workspace_for(conv2)  # type: ignore[attr-defined]
+    assert not (workspace2 / ".GIT").exists() and not (workspace2 / "sub").exists()
+
+
+def test_a_failed_upload_keeps_the_work_that_was_there(test_client: TestClient) -> None:
+    conv = _conversation(test_client)
+    assert _upload_zip(test_client, conv, _zip({"keep.py": "x = 1\n"})).status_code == 201
+    workspace = test_client.app.state.services[1].workspace_for(conv)  # type: ignore[attr-defined]
+    bad = _upload_zip(test_client, conv, b"not a zip", replace="true")
+    assert bad.status_code == 422
+    assert (workspace / "keep.py").read_text() == "x = 1\n", "replace=true must not delete anything before the new project is ready"
+    leftovers = [p.name for p in workspace.parent.iterdir() if p.name.startswith(".incoming-")]
+    assert leftovers == []
+
+
+def test_executable_files_stay_executable_and_test_leftovers_stay_out_of_the_patch(test_client: TestClient) -> None:
+    import io
+    import zipfile
+
+    conv = _conversation(test_client)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        script = zipfile.ZipInfo("run.sh")
+        script.external_attr = 0o100755 << 16
+        zf.writestr(script, "#!/bin/sh\necho hi\n")
+        zf.writestr("app.py", "x = 1\n")
+    assert _upload_zip(test_client, conv, buffer.getvalue()).status_code == 201
+    workspace = test_client.app.state.services[1].workspace_for(conv)  # type: ignore[attr-defined]
+    assert (workspace / "run.sh").stat().st_mode & 0o111 and not (workspace / "app.py").stat().st_mode & 0o111
+    (workspace / "__pycache__").mkdir()
+    (workspace / "__pycache__" / "app.cpython-312.pyc").write_bytes(b"\x00\x01binary")
+    (workspace / ".coverage").write_bytes(b"\x00SQLite")
+    (workspace / "logo.bin").write_bytes(bytes(range(256)))
+    (workspace / "app.py").write_text("x = 2\n")
+    patch = test_client.get(f"/v1/conversations/{conv}/repository/diff").text
+    assert "__pycache__" not in patch and ".coverage" not in patch
+    assert "GIT binary patch" in patch, "a binary file the change really adds is carried in a form git apply accepts"
+
+
+def test_a_file_with_windows_line_endings_keeps_them(tmp_path: Path) -> None:
+    from noesis.agents.core import CodingAgent
+    from noesis.services import repos
+
+    project = tmp_path / "ws"
+    project.mkdir()
+    (project / "a.py").write_bytes(b"x = 1\r\ny = 2\r\nz = 3\r\n")
+    _git(project, "init", "-q")
+    _git(project, "add", "-A")
+    _git(project, "commit", "-q", "-m", "initial")
+    ctx = _agent_ctx(project)
+    changed, failures = CodingAgent()._apply_edits(ctx, [("a.py", "y = 2\n", "y = 20\nw = 0\n")], {})
+    assert (changed, failures) == (["a.py"], [])
+    assert (project / "a.py").read_bytes() == b"x = 1\r\ny = 20\r\nw = 0\r\nz = 3\r\n"
+    patch = repos.patch(project)
+    assert "-y = 2\r\n" in patch and "+y = 20\r\n" in patch and patch.count("\n-") == 2, "one line out, two in; nothing else touched"
+
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    (fresh / "a.py").write_bytes(b"x = 1\r\ny = 2\r\nz = 3\r\n")
+    _git(fresh, "init", "-q")
+    _git(fresh, "add", "-A")
+    _git(fresh, "commit", "-q", "-m", "initial")
+    (fresh / "change.patch").write_bytes(patch.encode())
+    _git(fresh, "apply", "--check", "change.patch")
+
+
+def test_repair_rounds_build_on_what_is_on_disk(client: TestClient, origin: Path) -> None:
+    """Round 1 writes a wrong fix and a test, round 2 corrects the code with an edit, round 3 only touches the test."""
+    conv = _conversation(client)
+    _attach(client, conv, origin)
+    test_file = "from pricing import with_tax\n\n\ndef test_adds_tax():\n    assert with_tax(100, 0.2) == 120\n"
+    wrong = PRICING.replace("return amount - amount * rate", "return amount * rate")
+    round1 = {"summary": "first try", "files": [{"path": "pricing.py", "content": wrong}, {"path": "tests/test_tax.py", "content": test_file}]}
+    round2 = {
+        "summary": "fix the formula",
+        "edits": [{"path": "pricing.py", "find": "    return amount * rate", "replace": "    return amount + amount * rate"}],
+    }
+    routes = _routes([json.dumps(round1), json.dumps(round2)])
+    routes["planning agent"] = lambda _p: json.dumps(
+        {"reasoning": "fix", "steps": [{"agent": "coding", "description": "Fix with_tax in pricing.py", "depends_on": []}]}
+    )
+    port = ScriptedChatPort(routes)
+    client.app.state.kernel.register_chat_port(port)  # type: ignore[attr-defined]
+    run_id = client.post(f"/v1/conversations/{conv}/chat", json={"content": "with_tax is wrong; fix pricing.py and test it"}).json()["data"]["run"][
+        "run_id"
+    ]
+    for _ in range(400):
+        run = client.get(f"/v1/runs/{run_id}").json()["data"]
+        if run["status"] in DONE:
+            break
+        time.sleep(0.05)
+    coding = next(s for s in run["outcome"]["steps"] if s["agent_type"] == "coding")
+    assert coding["report"]["attempts"] == 2 and coding["report"]["test_result"]["ok"] is True, coding["report"]["summary"]
+    workspace = client.app.state.services[1].workspace_for(conv)  # type: ignore[attr-defined]
+    assert "return amount + amount * rate" in (workspace / "pricing.py").read_text(), "the round-2 edit survived"
+    repair_prompt = [p for system, p in port.calls if "coding agent" in system][1]
+    assert "Files you wrote (current content):" in repair_prompt and "return amount * rate" in repair_prompt
+    patches = {p["target_file"]: p for p in coding["report"]["patches"]}
+    assert "return amount + amount * rate" in patches["pricing.py"]["proposed"], "the report shows what is on disk"
+
+
+def test_a_file_not_shown_in_full_cannot_be_replaced_under_another_spelling(tmp_path: Path) -> None:
+    from noesis.agents.core import CodingAgent
+
+    assert CodingAgent._clean_path("./app.py") == "app.py" and CodingAgent._clean_path("a//b/../c.py") == "a/c.py"
+    assert CodingAgent._clean_path("\\x\\y.py") == "x/y.py"
+    for bad in ("", ".", "..", "../x.py", "a/../../x.py", None):
+        assert CodingAgent._clean_path(bad) is None, bad
+    _summary, files, edits = CodingAgent._clean_reply({"summary": "s", "files": [{"path": "./app.py", "content": "x"}], "edits": 5})
+    assert files == [("app.py", "x\n")] and edits == []
+    with pytest.raises(Exception, match="no files"):
+        CodingAgent._clean_reply({"summary": "s", "files": "nope", "edits": {"path": "a"}})
+
+
+def test_blank_lines_in_the_quoted_text_are_part_of_the_match() -> None:
+    from noesis.agents.core import CodingAgent
+
+    text = "x\n\na = 1  \nb\n"
+    count, start, end = CodingAgent._locate(text, "\na = 1\n")
+    assert count == 1 and text[:start] + "\nA\n" + text[end:] == "x\n\nA\nb\n"
+
+
+def test_large_repositories_are_listed_past_500_files(tmp_path: Path) -> None:
+    from noesis.agents.core import CodingAgent
+
+    for i in range(510):
+        (tmp_path / f"f{i:04d}.txt").write_text("x\n")
+    (tmp_path / "zz").mkdir()
+    (tmp_path / "zz" / "test_late.py").write_text("def test_ok():\n    assert True\n")
+    listed = CodingAgent()._list_files(_agent_ctx(tmp_path))
+    assert len(listed) == 511 and "zz/test_late.py" in listed

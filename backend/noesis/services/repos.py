@@ -10,14 +10,17 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
+import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from noesis.config import Settings, get_settings
 from noesis.logging import get_logger
-from noesis.tools import GitTool
+from noesis.tools import GitTool, git_env, is_git_dir
 
 log = get_logger(__name__)
 
@@ -111,7 +114,7 @@ def clone(url: str, dest: Path, *, ref: str | None = None, settings: Settings | 
     if ref:
         cmd += ["--branch", ref]
     cmd += ["--", f"file://{source}" if is_local else source, str(dest)]
-    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(dest.parent), "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
+    env = git_env()
     for key in ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "GIT_SSL_CAINFO"):
         if os.environ.get(key):
             env[key] = os.environ[key]
@@ -128,6 +131,7 @@ def clone(url: str, dest: Path, *, ref: str | None = None, settings: Settings | 
     if size > settings.repo_max_mb:
         shutil.rmtree(dest, ignore_errors=True)
         raise RepoError(f"the repository is {size:.0f} MB; the limit is {settings.repo_max_mb} MB (REPO_MAX_MB)")
+    _exclude_artefacts(dest)
     log.info("repos.cloned", dest=dest.name, size_mb=round(size, 1))
 
 
@@ -142,44 +146,59 @@ def import_archive(archive: Path, dest: Path, *, label: str, settings: Settings 
     ``.git`` it carries is left out, and a fresh repository with one commit is
     created so later changes can be shown as a patch.
     """
-    import stat
-    import zipfile
-
     settings = settings or get_settings()
     limit = settings.repo_max_mb * 1024 * 1024
     try:
         zf = zipfile.ZipFile(archive)
     except (zipfile.BadZipFile, OSError):
         raise RepoError("that file is not a zip archive") from None
-    with zf:
-        members = [m for m in zf.infolist() if not m.is_dir()]
-        if len(members) > MAX_ARCHIVE_FILES:
-            raise RepoError(f"the archive has {len(members)} files; the limit is {MAX_ARCHIVE_FILES}")
-        if sum(m.file_size for m in members) > limit:
-            raise RepoError(f"the archive unpacks to more than {settings.repo_max_mb} MB (REPO_MAX_MB)")
-        names = [m.filename.replace("\\", "/") for m in members]
-        tops = {n.split("/", 1)[0] for n in names}
-        # "project-main/..." as produced by download buttons: drop the single top folder.
-        strip = f"{next(iter(tops))}/" if len(tops) == 1 and all("/" in n for n in names) else ""
-        dest.mkdir(parents=True, exist_ok=True)
-        root = dest.resolve()
-        kept = 0
-        for member, name in zip(members, names, strict=True):
-            rel = name[len(strip) :] if strip else name
-            parts = [p for p in rel.split("/") if p]
-            if not parts or ".git" in parts:
-                continue
-            if rel.startswith("/") or ".." in parts or stat.S_ISLNK(member.external_attr >> 16):
-                shutil.rmtree(dest, ignore_errors=True)
-                raise RepoError(f"the archive contains an entry that is not allowed: {name[:120]}")
-            target = (root / Path(*parts)).resolve()
-            if root not in target.parents:
-                shutil.rmtree(dest, ignore_errors=True)
-                raise RepoError(f"the archive contains an entry that is not allowed: {name[:120]}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(member) as src, target.open("wb") as out:
-                shutil.copyfileobj(src, out)
-            kept += 1
+    kept = 0
+    try:
+        with zf:
+            members = [m for m in zf.infolist() if not m.is_dir() and not m.filename.replace("\\", "/").endswith("/")]
+            if len(members) > MAX_ARCHIVE_FILES:
+                raise RepoError(f"the archive has {len(members)} files; the limit is {MAX_ARCHIVE_FILES}")
+            if sum(m.file_size for m in members) > limit:
+                raise RepoError(f"the archive unpacks to more than {settings.repo_max_mb} MB (REPO_MAX_MB)")
+            if any(m.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for m in members):
+                # Python does not bound the output of one bzip2/LZMA read, so a small archive could exhaust memory.
+                raise RepoError("the archive uses a compression method that is not accepted; create it as a normal (deflate) zip")
+            names = [m.filename.replace("\\", "/") for m in members]
+            tops = {n.split("/", 1)[0] for n in names}
+            # "project-main/..." as produced by download buttons: drop the single top folder.
+            strip = f"{next(iter(tops))}/" if len(tops) == 1 and all("/" in n for n in names) else ""
+            dest.mkdir(parents=True, exist_ok=True)
+            root = dest.resolve()
+            written = 0
+            for member, name in zip(members, names, strict=True):
+                rel = name[len(strip) :] if strip else name
+                parts = [p for p in rel.split("/") if p]
+                if not parts or any(is_git_dir(p) for p in parts):
+                    continue
+                mode = member.external_attr >> 16
+                if rel.startswith("/") or ".." in parts or (stat.S_IFMT(mode) != 0 and not stat.S_ISREG(mode)):
+                    raise RepoError(f"the archive contains an entry that is not allowed: {name[:120]}")
+                target = (root / Path(*parts)).resolve()
+                if root not in target.parents:
+                    raise RepoError(f"the archive contains an entry that is not allowed: {name[:120]}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(member) as src, target.open("wb") as out:
+                    # Count what is really written: the sizes an archive declares are only a claim.
+                    while chunk := src.read(1024 * 1024):
+                        written += len(chunk)
+                        if written > limit:
+                            raise RepoError(f"the archive unpacks to more than {settings.repo_max_mb} MB (REPO_MAX_MB)")
+                        out.write(chunk)
+                if mode & 0o111:
+                    target.chmod(0o755)  # scripts stay runnable
+                kept += 1
+    except RepoError:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+    except (OSError, RuntimeError, NotImplementedError, EOFError, zipfile.BadZipFile, zlib.error) as exc:
+        # Encrypted or damaged entries, or names that clash (a file "a" and a file "a/b").
+        shutil.rmtree(dest, ignore_errors=True)
+        raise RepoError(f"the archive could not be unpacked ({type(exc).__name__}); is it encrypted or damaged?") from None
     if kept == 0:
         shutil.rmtree(dest, ignore_errors=True)
         raise RepoError("the archive has no files")
@@ -195,7 +214,22 @@ def import_archive(archive: Path, dest: Path, *, label: str, settings: Settings 
         if code != 0:
             shutil.rmtree(dest, ignore_errors=True)
             raise RepoError(f"could not prepare the project: {(err.strip().splitlines() or ['git failed'])[-1][:200]}")
+    _exclude_artefacts(dest)
     log.info("repos.imported", dest=dest.name, files=kept)
+
+
+# Left behind by test runs; never part of a change, whatever the project's own .gitignore says.
+_ARTEFACTS = ("__pycache__/", "*.py[cod]", ".pytest_cache/", ".coverage", ".coverage.*", "htmlcov/", ".noesis-tmp/", "noesis-changes.patch")
+
+
+def _exclude_artefacts(workspace: Path) -> None:
+    info = workspace / ".git" / "info"
+    try:
+        info.mkdir(parents=True, exist_ok=True)
+        with (info / "exclude").open("a", encoding="utf-8") as fh:
+            fh.write("\n# added by Noesis\n" + "\n".join(_ARTEFACTS) + "\n")
+    except OSError as exc:  # pragma: no cover - the diff then just lists those files
+        log.warning("repos.exclude_failed", error=str(exc)[:120])
 
 
 def describe(workspace: Path) -> dict[str, Any]:
@@ -213,11 +247,16 @@ def describe(workspace: Path) -> dict[str, Any]:
     return {"attached": True, "url": origin.strip().removeprefix("file://"), "branch": branch.strip(), "head": head.strip(), **stat}
 
 
+MAX_PATCH_CHARS = 20_000_000
+
+
 def patch(workspace: Path) -> str:
-    """The changes against HEAD as a patch (blocking)."""
-    result = GitTool(workspace).invoke({"operation": "diff"})
+    """The changes against HEAD as a complete patch (blocking).  Never a truncated one: that would not apply."""
+    result = GitTool(workspace, max_patch_chars=MAX_PATCH_CHARS).invoke({"operation": "diff"})
     if not result.success:
         raise RepoError(result.stderr or "could not read the changes")
+    if (result.structured or {}).get("truncated"):
+        raise RepoError("the changes are too large to download as one patch")
     return result.stdout
 
 

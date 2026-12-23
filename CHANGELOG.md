@@ -20,19 +20,17 @@ compat; see individual migration notes in the release notes.
   so no internet is needed.  The coding agent changes files of any size with
   targeted edits that must match exactly one place, and the reviewing agent
   reads the real diff.
-- **People** (`/v1/admin/users`, Settings → People): administrators create
-  accounts, promote, disable and enable them.  Registration was already
-  closed by default, but there was no way to add a second person.
-- **Database backup** (`GET /v1/admin/backup`): a consistent copy of the
-  SQLite database taken while the server runs.
+- **Database backup** (`GET /v1/backup`, Settings → Services): a consistent
+  copy of the SQLite database taken while the server runs.  Dashboard
+  session only.
 - **Security headers** on every API and dashboard response (no MIME
-  sniffing, no framing, no referrer leaks; auth and admin responses are not
+  sniffing, no framing, no referrer leaks; auth and backup responses are not
   cached).
 - **Runs survive a restart** (`runs` table, migration 0007): state is saved at
   each checkpoint; finished runs come back whole; in-flight runs continue
   from their last finished step without re-planning.
 - **Approval gates** (`APPROVAL_REQUIRED`): the kernel pauses listed agent
-  actions until the user or an administrator approves or denies them in a
+  actions until the user approves or denies them in a
   dashboard banner; no answer is a denial; an API key cannot decide.
 - **Sandbox for generated code** (`SANDBOX_MODE`): tests, generated scripts and
   git run in Linux namespaces (no network, own process tree, read-only
@@ -90,6 +88,13 @@ compat; see individual migration notes in the release notes.
 
 ### Changed
 
+- **No administrator role.**  There is one kind of account.  Each account
+  sees its own data; re-checking the model, usage figures, the whole audit
+  log and the backup are open to every signed-in account.  `is_admin` is no
+  longer in API responses (the database column stays, unused, so no
+  migration is needed).  Listing or deciding other accounts' approval
+  requests is gone.
+
 - SQLite now runs with write-ahead logging, `synchronous=NORMAL`, a 5 s busy
   timeout and enforced foreign keys.  Measured with one-row commits in
   production mode on the development machine: 341–354 commits/s before,
@@ -108,6 +113,33 @@ compat; see individual migration notes in the release notes.
   helper scripts moved to `scripts/`.
 - Memory recall returns one result per distinct text, so repeated run summaries
   no longer crowd out other memories.
+
+### Fixed
+
+- **A project could make git run a command.**  Git was started with its home
+  directory set to the workspace, so a `.gitconfig` in an uploaded or cloned
+  project (or written by an agent) was read as global configuration and its
+  filter ran during `git add`.  Git now gets no configuration from outside
+  the repository's own `.git`.  Found in review and reproduced before fixing.
+- Repair rounds of the coding agent rewrote every file from its first-round
+  content and undid edits applied in between; each round now writes only
+  what it names, and feedback and the final report are read from disk.
+- The rule that an existing file may be replaced whole only if the model saw
+  all of it could be sidestepped with `./file` spellings or in repositories
+  of more than 500 files; paths are normalised and existence is checked on
+  disk.
+- Files with Windows line endings keep them, and their patches apply.
+- Zip import: clashing or damaged entries no longer cause a server error and
+  a half-unpacked workspace; bzip2/LZMA members, special files and `.GIT`
+  under any spelling are refused or skipped; executable bits are kept; a
+  failed upload leaves the previous project in place.
+- Patches carry binary files in a form `git apply` accepts, leave out test
+  leftovers (`__pycache__`, `.coverage`), and are never served truncated.
+- `noesis code`: projects whose files all sit in one folder work; the patch
+  is inspected locally (symbolic links and git-ignored paths are not
+  applied automatically); control characters from the server are stripped
+  from output; a stream that ends early no longer reads as "no changes".
+- The backup's temporary copy is removed even when the download is cut off.
 
 ### Removed
 

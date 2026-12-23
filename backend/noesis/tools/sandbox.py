@@ -139,8 +139,8 @@ def run(
     workspace = workspace.resolve()
     cpu_seconds = int(timeout) + 5
     if level == "none":
-        proc = subprocess.run(command, cwd=workspace, env=env, capture_output=True, text=True, timeout=timeout, check=False)
-        return proc, level
+        raw = subprocess.run(command, cwd=workspace, env=env, capture_output=True, timeout=timeout, check=False)
+        return subprocess.CompletedProcess(command, raw.returncode, _text(raw.stdout), _text(raw.stderr)), level
     scratch = workspace / ".noesis-tmp"  # /tmp is read-only inside the sandbox
     scratch.mkdir(exist_ok=True)
     child_env = {**env, "TMPDIR": str(scratch), "TMP": str(scratch), "TEMP": str(scratch), "NOESIS_SANDBOX_CWD": str(workspace)}
@@ -149,17 +149,22 @@ def run(
         argv = _isolate_command(workspace, cpu_seconds, command)
     else:
         argv = [sys.executable, "-I", str(_INIT), str(workspace), str(cpu_seconds), "limits", "--", *command]
-    popen = subprocess.Popen(argv, cwd=workspace, env=child_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    popen = subprocess.Popen(argv, cwd=workspace, env=child_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
         out, err = popen.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(popen.pid, signal.SIGKILL)  # the whole group: unshare, the launcher and anything the code started
         out, err = popen.communicate()
-        raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from None
+        raise subprocess.TimeoutExpired(argv, timeout, output=_text(out), stderr=_text(err)) from None
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    return subprocess.CompletedProcess(argv, popen.returncode, out, err), level
+    return subprocess.CompletedProcess(argv, popen.returncode, _text(out), _text(err)), level
+
+
+def _text(raw: bytes | None) -> str:
+    """Output as text with its line endings untouched (a patch for a CRLF file must keep the carriage returns)."""
+    return (raw or b"").decode("utf-8", errors="replace")
 
 
 __all__ = ["SandboxStatus", "SandboxUnavailable", "effective", "run", "status"]

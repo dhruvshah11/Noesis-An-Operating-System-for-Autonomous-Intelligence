@@ -24,7 +24,7 @@ const OUTCOME_STYLE: Record<AuditEntry["outcome"], string> = {
 const OUTCOME_LABEL: Record<AuditEntry["outcome"], string> = { ok: "Allowed", denied: "Denied", error: "Error" };
 
 export default function AuditPage(): JSX.Element {
-  const { user, phase } = useAuth();
+  const { phase } = useAuth();
   const ready = phase === "authenticated";
   const [everyone, setEveryone] = useState(false);
   const [outcome, setOutcome] = useState("");
@@ -82,7 +82,7 @@ export default function AuditPage(): JSX.Element {
       />
 
       <div className="grid gap-4 sm:grid-cols-3">
-        <Stat label="Entries" value={summary ? summary.total.toLocaleString() : "—"} hint={everyone ? "all users" : "your activity"} />
+        <Stat label="Entries" value={summary ? summary.total.toLocaleString() : "—"} hint={everyone ? "all accounts" : "your activity"} />
         <Stat label="Denied" value={summary ? summary.denied.toLocaleString() : "—"} hint="refused by the kernel or by a key's scopes" />
         <Stat label="Errors" value={summary ? summary.error.toLocaleString() : "—"} hint="calls that were allowed but failed" />
       </div>
@@ -148,11 +148,9 @@ export default function AuditPage(): JSX.Element {
         title="Entries"
         actions={
           <div className="flex flex-wrap items-center gap-3 pr-5 pt-5 text-xs">
-            {user?.is_admin ? (
-              <label className="inline-flex items-center gap-2">
-                <input type="checkbox" checked={everyone} onChange={(e) => { setEveryone(e.target.checked); reset(); }} /> All users
-              </label>
-            ) : null}
+            <label className="inline-flex items-center gap-2">
+              <input type="checkbox" checked={everyone} onChange={(e) => { setEveryone(e.target.checked); reset(); }} /> All accounts
+            </label>
             <Select aria-label="Filter by outcome" className="!w-auto !py-1.5 text-xs" value={outcome} onChange={(e) => { setOutcome(e.target.value); reset(); }}>
               <option value="">All outcomes</option>
               <option value="ok">Allowed</option>

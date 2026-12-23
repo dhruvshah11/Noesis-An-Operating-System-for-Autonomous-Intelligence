@@ -94,7 +94,7 @@ export function Sidebar({ compact = false }: { readonly compact?: boolean }): JS
           {!compact && (
             <div className="min-w-0 flex-1">
               <p className="truncate text-xs font-semibold text-ink-900 dark:text-ink-100">{display}</p>
-              <p className="truncate text-[11px] text-ink-500 dark:text-ink-400">{user ? (user.is_admin ? "Administrator" : "Member") : "Sign in to continue"}</p>
+              <p className="truncate text-[11px] text-ink-500 dark:text-ink-400">{user ? (user.full_name ? user.email : "Signed in") : "Sign in to continue"}</p>
             </div>
           )}
           {!compact && user && status?.auth_mode !== "disabled" ? (

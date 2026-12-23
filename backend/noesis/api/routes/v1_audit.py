@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import StreamingResponse
 
 from noesis.api.auth import get_user
@@ -17,17 +17,12 @@ if TYPE_CHECKING:
 
 router = APIRouter(tags=["audit"])
 
-Everyone = Annotated[bool, Query(alias="all", description="Administrators: include every user's entries.")]
+Everyone = Annotated[bool, Query(alias="all", description="Include every account's entries, not only your own.")]
 
 
 def _owner_filter(request: Request, everyone: bool) -> str | None:
-    """The user whose entries the caller may see; ``None`` means all users (administrators only)."""
-    user = get_user(request)
-    if everyone:
-        if not user.is_admin:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "only an administrator can read every user's audit entries")
-        return None
-    return str(user.id)
+    """The user whose entries are listed; ``None`` means every account's (the log is a record of the whole installation)."""
+    return None if everyone else str(get_user(request).id)
 
 
 @router.get("/audit", response_model=APIEnvelope)

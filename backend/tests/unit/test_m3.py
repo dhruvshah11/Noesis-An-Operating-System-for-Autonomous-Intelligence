@@ -627,9 +627,9 @@ def test_auth_register_rejects_weak_password(app_client):
     assert r.status_code in (403, 422)
 
 
-def test_auth_registration_closes_after_first_admin(app_client):
+def test_auth_registration_closes_after_the_first_account(app_client):
     first = _register(app_client)
-    assert first["user"]["is_admin"] is True or first["user"]["email"] == "owner@example.com"
+    assert first["user"]["email"] == "owner@example.com" and "is_admin" not in first["user"]
     from noesis.api.routes import v1_m3
 
     v1_m3._SHARED_RATE_LIMITER.reset()
@@ -705,7 +705,7 @@ def test_observability_summary_admin(app_client):
     assert shell["p95_ms"] >= 50
 
 
-def test_observability_summary_requires_admin_role(app_client):
+def test_observability_summary_is_for_any_signed_in_account(app_client):
     import asyncio
 
     from noesis.api.auth import jwt_service
@@ -713,11 +713,12 @@ def test_observability_summary_requires_admin_role(app_client):
     from noesis.security import PasswordHasher
     from noesis.types import User
 
-    _register(app_client)  # ensure an admin exists so the next user is not first
+    _register(app_client)
     user = asyncio.run(SqlUserRepository().create(User(email="plain@example.com", hashed_password=PasswordHasher().hash("Str0ng!Passw0rd-xyz"))))
     tok = jwt_service().sign(subject=str(user.id), roles=("user",))
     r = app_client.get("/v1/observability/summary", headers={"Authorization": f"Bearer {tok}"})
-    assert r.status_code == 403
+    assert r.status_code == 200
+    assert app_client.get("/v1/observability/summary").status_code == 401
 
 
 # ---------------------------------------------------------------------------

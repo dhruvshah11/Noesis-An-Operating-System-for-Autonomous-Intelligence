@@ -3,7 +3,7 @@
 # =====================================================================
 #   cp .env.example .env        # set SECRET_KEY (and optionally ADMIN_*)
 #   docker compose up -d --build
-#   open http://localhost:3000  # first visit creates the admin account
+#   open http://localhost:3000  # first visit creates your account
 #
 # NVIDIA GPU on a laptop/server:  add  -f docker-compose.gpu.yml
 # Jetson Orin:                    see deploy/jetson/README.md

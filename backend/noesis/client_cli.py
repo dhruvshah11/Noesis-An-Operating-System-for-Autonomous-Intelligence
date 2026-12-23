@@ -12,7 +12,9 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import subprocess
+import time
 import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -25,6 +27,18 @@ if TYPE_CHECKING:
 MAX_FILE_BYTES = 5 * 1024 * 1024
 TERMINAL = {"succeeded", "needs_review", "failed", "cancelled"}
 PATCH_NAME = "noesis-changes.patch"
+ARCHIVE_ROOT = "project"
+MIN_GOAL_CHARS = 5
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def printable(text: str) -> str:
+    """Text from the server or the model with terminal control characters removed.
+
+    Escape sequences in a run's output could otherwise repaint the screen or,
+    in some terminals, write to the clipboard.
+    """
+    return _CONTROL.sub("", text)
 
 
 class CodeError(RuntimeError):
@@ -52,12 +66,14 @@ def pack(repo: Path) -> tuple[bytes, int, list[str]]:
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         for name in sorted({n for n in listed.stdout.split("\0") if n}):
             path = repo / name
-            if path.is_symlink() or not path.is_file():
-                continue
+            if name == PATCH_NAME or path.is_symlink() or not path.is_file():
+                continue  # a patch saved by an earlier run is not part of the project
             if path.stat().st_size > MAX_FILE_BYTES:
                 skipped.append(name)
                 continue
-            zf.write(path, name)
+            # One fixed top folder, which the server drops again.  Without it a project whose
+            # files all sit in one directory would lose that directory, and the patch would not apply.
+            zf.write(path, f"{ARCHIVE_ROOT}/{name}")
             packed += 1
     if packed == 0:
         raise CodeError("the repository has no files to send")
@@ -98,6 +114,47 @@ def _follow(client: httpx.Client, run_id: str, say: Callable[[str], None]) -> No
                 return
 
 
+def inspect_patch(repo: Path, patch: str) -> tuple[list[str], list[str]]:
+    """What a patch would do, worked out here rather than taken from the server's word.
+
+    Returns the lines to show (one per file) and the reasons not to apply it
+    automatically.  ``git apply`` itself already refuses paths outside the
+    repository and inside ``.git``.
+    """
+    lines: list[str] = []
+    reasons: list[str] = []
+    stat = _git(repo, "apply", "--numstat", "-", stdin=patch)
+    paths: list[str] = []
+    for row in stat.stdout.splitlines():
+        parts = row.split("\t", 2)
+        if len(parts) == 3:
+            added, removed, path = parts
+            paths.append(path)
+            lines.append(f"  {printable(path)} (+{added} −{removed})" if added != "-" else f"  {printable(path)} (binary)")
+    if re.search(r"^(?:new file mode|new mode|old mode|deleted file mode) 120000$", patch, re.MULTILINE):
+        reasons.append("it creates or changes a symbolic link")
+    if re.search(r"^(?:new file mode|new mode) 1007[0-9]{2}$", patch, re.MULTILINE):
+        lines.append("  (the patch marks at least one file as executable)")
+    if paths:
+        ignored = _git(repo, "check-ignore", "--stdin", stdin="\n".join(paths) + "\n")
+        hidden = [p for p in ignored.stdout.splitlines() if p.strip()]
+        if hidden:
+            reasons.append(f"it writes files git ignores here, which `git status` would not show: {', '.join(printable(p) for p in hidden[:5])}")
+    return lines, reasons
+
+
+def _wait_until_finished(client: httpx.Client, run_id: str, wait_s: float = 30.0) -> dict[str, Any]:
+    """The run's final record.  The event stream can end early (server restart), so the status is checked, not assumed."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        result: dict[str, Any] = _data(client.get(f"/v1/runs/{run_id}"), "reading the result")
+        if result.get("status") in TERMINAL:
+            return result
+        if time.monotonic() >= deadline:
+            raise CodeError(f"the run has not finished (status: {result.get('status')}); it continues on the server as run {run_id}")
+        time.sleep(1.0)
+
+
 def run(
     goal: str,
     *,
@@ -109,6 +166,15 @@ def run(
     confirm: Callable[[str], bool] = lambda _question: True,
 ) -> int:
     """Carry out ``goal`` on the repository containing ``start``.  Returns a process exit code."""
+    if len(goal.strip()) < MIN_GOAL_CHARS:
+        raise CodeError('say what to do in a few words, for example: noesis code "fix the failing date parser and add a test"')
+    unfiltered = say
+
+    def filtered(line: str) -> None:  # everything printed below may contain text from the server or the model
+        unfiltered(printable(line))
+
+    say = filtered
+
     repo = repo_root(start)
     archive, packed, skipped = pack(repo)
     say(f"Sending {packed} file(s) from {repo.name} to {server} ({len(archive) / 1024:.0f} KB)")
@@ -124,7 +190,7 @@ def run(
             run_id = started["run"]["run_id"]
             say("Agents at work:")
             _follow(client, run_id, say)
-            result = _data(client.get(f"/v1/runs/{run_id}"), "reading the result")
+            result = _wait_until_finished(client, run_id)
             outcome = result.get("outcome") or {}
             say("")
             say(str(outcome.get("final_answer") or result.get("error") or "(no answer)").strip())
@@ -140,18 +206,21 @@ def run(
             patch = response.text
     except httpx.HTTPError as exc:
         raise CodeError(f"could not reach Noesis at {server}: {exc}") from None
-    say(f"{stat['files_changed']} file(s) changed, +{stat.get('insertions', 0)} −{stat.get('deletions', 0)}:")
-    for f in stat.get("files") or []:
-        say(f"  {f['path']} (+{f['added']} −{f['removed']})")
     checked = _git(repo, "apply", "--check", "-", stdin=patch)
-    if not apply or checked.returncode != 0 or not confirm("Apply these changes to your working tree?"):
+    shown, reasons = inspect_patch(repo, patch)
+    say(f"{len(shown) or stat['files_changed']} file(s) changed:")
+    for line in shown:
+        say(line)
+    if checked.returncode != 0:
+        why = checked.stderr.strip().splitlines()[-1][:160] if checked.stderr.strip() else "git apply --check failed"
+        reasons.insert(0, f"it does not apply cleanly here ({why})")
+    if reasons or not apply or not confirm("Apply these changes to your working tree?"):
         target = repo / PATCH_NAME
-        target.write_text(patch, encoding="utf-8")
-        if checked.returncode != 0:
-            why = checked.stderr.strip().splitlines()[-1][:160] if checked.stderr.strip() else "git apply --check failed"
-            say(f"The patch does not apply cleanly here ({why}).")
-        say(f"Saved as {target}. Apply it with: git apply {PATCH_NAME}")
-        return 1 if checked.returncode != 0 else 0
+        target.write_bytes(patch.encode("utf-8"))  # bytes: line endings in a patch must not be translated
+        for reason in reasons:
+            say(f"Not applied: {reason}.")
+        say(f"Saved as {target}. Look it over, then apply it with: git apply {PATCH_NAME}")
+        return 1 if reasons else 0
     applied = _git(repo, "apply", "-", stdin=patch)
     if applied.returncode != 0:
         raise CodeError(f"git apply failed: {applied.stderr.strip()[:300]}")
@@ -163,4 +232,4 @@ def default_server() -> str:
     return os.environ.get("NOESIS_URL", "http://localhost:8000")
 
 
-__all__ = ["CodeError", "default_server", "pack", "repo_root", "run"]
+__all__ = ["CodeError", "default_server", "inspect_patch", "pack", "printable", "repo_root", "run"]

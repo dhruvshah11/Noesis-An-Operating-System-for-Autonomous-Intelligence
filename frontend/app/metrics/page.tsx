@@ -50,13 +50,13 @@ function SyscallChart({ spans }: { readonly spans: readonly Span[] }): JSX.Eleme
 
 function UsageSummary(): JSX.Element | null {
   const { user } = useAuth();
-  const q = useQuery({ queryKey: ["observability"], queryFn: () => api.observability(24 * 3600), enabled: Boolean(user?.is_admin), refetchInterval: 15_000 });
-  if (!user?.is_admin) return null;
+  const q = useQuery({ queryKey: ["observability"], queryFn: () => api.observability(24 * 3600), enabled: Boolean(user), refetchInterval: 15_000 });
+  if (!user) return null;
   if (q.isLoading) return <Spinner />;
   if (q.isError) return <ErrorBox error={q.error} />;
   const d = q.data as { total_requests?: number; total_prompt_tokens?: number; total_completion_tokens?: number; total_token_cost_usd?: number; latency_p50_ms?: number; latency_p95_ms?: number; tools?: { tool_name: string; invocations: number; p95_ms: number; errors: number }[] };
   return (
-    <Card title="Model & tool usage (24 h, admin)">
+    <Card title="Model & tool usage (24 h)">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Agent steps" value={formatNumber(d.total_requests ?? 0, 0)} />
         <Stat label="Tokens" value={formatNumber((d.total_prompt_tokens ?? 0) + (d.total_completion_tokens ?? 0))} />

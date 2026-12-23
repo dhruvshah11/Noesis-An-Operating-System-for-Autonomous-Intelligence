@@ -40,10 +40,11 @@ Reply with ONLY this JSON ("files" and "edits" may each be empty, not both):
 {"summary": "<what you did>", "files": [{"path": "<relative path>", "content": "<full file text>"}],
  "edits": [{"path": "<relative path>", "find": "<exact existing text>", "replace": "<new text>"}]}"""
 
-CODING_REPAIR_SUFFIX = """The tests failed. Fix the code (or the tests if the tests are wrong) and return the corrections.
+CODING_REPAIR_SUFFIX = """The tests failed. Fix the code (or the tests if the tests are wrong) and return ONLY the corrections;
+what you already changed stays as it is.
 Reply with ONLY the same JSON shape: {"summary": "...", "files": [...], "edits": [...]}"""
 
-CODING_EDIT_RETRY_SUFFIX = """Some edits could not be applied. Send them again with "find" text copied exactly from the file.
+CODING_EDIT_RETRY_SUFFIX = """Some edits could not be applied. Send ONLY those again, with "find" text copied exactly from the file.
 Reply with ONLY the same JSON shape: {"summary": "...", "files": [...], "edits": [...]}"""
 
 REFLECTION_SYSTEM = """You are the reflection agent of Noesis. Review the work produced for the goal.

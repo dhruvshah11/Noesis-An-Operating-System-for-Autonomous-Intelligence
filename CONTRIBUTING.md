@@ -37,7 +37,7 @@ npm ci
 npm run dev
 ```
 
-Open <http://localhost:3000>; the first visit creates the administrator account.
+Open <http://localhost:3000>; the first visit creates your account.
 
 ## Before you open a pull request
 

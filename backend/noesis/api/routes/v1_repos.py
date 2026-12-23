@@ -6,7 +6,7 @@ import asyncio
 import shutil
 import tempfile
 from typing import TYPE_CHECKING
-from uuid import UUID  # noqa: TC003 - FastAPI resolves the path parameter type at runtime
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
@@ -121,11 +121,22 @@ async def upload_repository(
                         status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"the upload is larger than {get_settings().repo_max_mb} MB (REPO_MAX_MB)"
                     )
                 out.write(chunk)
-        await _make_room(workspace, replace)
+        if not replace and workspace.exists() and any(workspace.iterdir()):
+            raise HTTPException(status.HTTP_409_CONFLICT, "this conversation's workspace already has files; pass replace=true to delete them first")
+        # Unpack next to the workspace and swap only when the project is ready,
+        # so a bad archive never costs the work that was there.
+        incoming = workspace.parent / f".incoming-{uuid4().hex}"
         try:
-            await asyncio.to_thread(repos.import_archive, archive, workspace, label=label)
+            await asyncio.to_thread(repos.import_archive, archive, incoming, label=label)
+            _refuse_while_running(request, conversation_id)  # a run may have started during a slow upload
+            await _make_room(workspace, replace)
+            workspace.parent.mkdir(parents=True, exist_ok=True)
+            incoming.rename(workspace)
         except repos.RepoError as exc:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+        finally:
+            if incoming.exists():
+                await asyncio.to_thread(shutil.rmtree, incoming, True)
     info = await asyncio.to_thread(repos.describe, workspace)
     user = get_user(request)
     await audit.record_event(

@@ -28,8 +28,7 @@ const mocks = vi.hoisted(() => ({ listAudit: vi.fn(), verifyAudit: vi.fn(), expo
 vi.mock("@/lib/api/client", () => ({ api: mocks }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.mock("@/components/layout/DashboardShell", () => ({ DashboardShell: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }));
-const auth = vi.hoisted(() => ({ isAdmin: true }));
-vi.mock("@/lib/auth", () => ({ useAuth: () => ({ phase: "authenticated", user: { email: "a@example.com", is_admin: auth.isAdmin } }) }));
+vi.mock("@/lib/auth", () => ({ useAuth: () => ({ phase: "authenticated", user: { email: "a@example.com" } }) }));
 
 function renderPage(): void {
   render(
@@ -41,7 +40,6 @@ function renderPage(): void {
 
 describe("Audit log page", () => {
   beforeEach(() => {
-    auth.isAdmin = true;
     mocks.listAudit.mockReset().mockResolvedValue({
       entries: [
         entry(3, { kind: "scope.denied", action: "tools/call", target: "remember", outcome: "denied", detail: "needs memory:write", agent_id: null, latency_ms: null }),
@@ -66,21 +64,14 @@ describe("Audit log page", () => {
     expect(screen.queryByText("Load older entries")).toBeNull();
   });
 
-  it("filters by outcome and, for administrators, across users", async () => {
+  it("filters by outcome and across accounts", async () => {
     renderPage();
     await screen.findByText("rag search");
     expect(mocks.listAudit).toHaveBeenLastCalledWith({ everyone: false, outcome: undefined, limit: 100 });
     fireEvent.change(screen.getByLabelText("Filter by outcome"), { target: { value: "denied" } });
     await waitFor(() => expect(mocks.listAudit).toHaveBeenLastCalledWith({ everyone: false, outcome: "denied", limit: 100 }));
-    fireEvent.click(screen.getByLabelText("All users"));
+    fireEvent.click(screen.getByLabelText("All accounts"));
     await waitFor(() => expect(mocks.listAudit).toHaveBeenLastCalledWith({ everyone: true, outcome: "denied", limit: 100 }));
-  });
-
-  it("hides the all-users switch from non-administrators", async () => {
-    auth.isAdmin = false;
-    renderPage();
-    await screen.findByText("rag search");
-    expect(screen.queryByLabelText("All users")).toBeNull();
   });
 
   it("reports an intact chain with its head hash", async () => {

@@ -288,7 +288,7 @@ def test_noesis_code_applies_a_tested_patch_to_the_working_tree(live: dict[str, 
 
     archive, packed, skipped = client_cli.pack(project)
     names = set(zipfile.ZipFile(io.BytesIO(archive)).namelist())
-    assert names == {".gitignore", "README.md", "docs/notes.md", "draft.txt"} and packed == 4 and skipped == []
+    assert names == {"project/.gitignore", "project/README.md", "project/docs/notes.md", "project/draft.txt"} and packed == 4 and skipped == []
 
     lines: list[str] = []
     code = client_cli.run(GOAL, server=live["base"], key=live["key"], start=project / "docs", say=lines.append)
@@ -324,3 +324,59 @@ def test_noesis_code_explains_what_is_wrong(live: dict[str, str], tmp_path: Any,
         client_cli.run("anything at all", server=live["base"], key="nsk_" + "0" * 43, start=project)
     with pytest.raises(client_cli.CodeError, match="could not reach Noesis"):
         client_cli.run("anything at all", server="http://127.0.0.1:9", key=live["key"], start=project)
+
+
+def test_noesis_code_works_when_everything_sits_in_one_folder(live: dict[str, str], tmp_path: Any) -> None:
+    """The server drops a single top folder of an archive; the client's own wrapper folder must be the one dropped."""
+    import shutil
+
+    from noesis import client_cli
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    repo = tmp_path / "nested"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "notes.md").write_text("notes\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "initial")
+    lines: list[str] = []
+    assert client_cli.run(GOAL, server=live["base"], key=live["key"], start=repo, say=lines.append) == 0, "\n".join(lines)
+    assert (repo / "mathx.py").exists() and (repo / "src" / "notes.md").exists()
+
+    # a patch saved by an earlier run is not sent as part of the project
+    (repo / client_cli.PATCH_NAME).write_text("old patch\n")
+    _archive, packed, _skipped = client_cli.pack(repo)
+    assert packed == 3, "src/notes.md, mathx.py and tests/test_mathx.py; not the saved patch"
+
+
+def test_a_patch_is_inspected_here_before_it_is_applied(tmp_path: Any) -> None:
+    import shutil
+
+    from noesis import client_cli
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    repo = tmp_path / "r"
+    repo.mkdir()
+    (repo / ".gitignore").write_text("build/\n")
+    (repo / "a.py").write_text("x = 1\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "initial")
+
+    plain = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+    assert client_cli.inspect_patch(repo, plain) == (["  a.py (+1 −1)"], [])
+
+    link = "diff --git a/evil b/evil\nnew file mode 120000\n--- /dev/null\n+++ b/evil\n@@ -0,0 +1 @@\n+/etc/passwd\n\\ No newline at end of file\n"
+    _shown, reasons = client_cli.inspect_patch(repo, link)
+    assert reasons == ["it creates or changes a symbolic link"]
+
+    hidden = "diff --git a/build/x.sh b/build/x.sh\nnew file mode 100755\n--- /dev/null\n+++ b/build/x.sh\n@@ -0,0 +1 @@\n+echo hi\n"
+    shown, reasons = client_cli.inspect_patch(repo, hidden)
+    assert "  (the patch marks at least one file as executable)" in shown
+    assert reasons == ["it writes files git ignores here, which `git status` would not show: build/x.sh"]
+
+    assert client_cli.printable("ok \x1b[2J\x1b]52;c;ZXZpbA==\x07 done\ttab\n") == "ok [2J]52;c;ZXZpbA== done\ttab\n"
+    with pytest.raises(client_cli.CodeError, match="say what to do"):
+        client_cli.run("fix", server="http://127.0.0.1:9", key=None, start=repo)

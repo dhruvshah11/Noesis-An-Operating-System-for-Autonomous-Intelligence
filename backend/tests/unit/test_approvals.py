@@ -145,7 +145,7 @@ def test_no_answer_counts_as_a_denial(gated: TestClient) -> None:
     assert expired and expired[0]["outcome"] == "denied" and expired[0]["detail"] == "nobody answered in time"
 
 
-def test_only_the_owner_or_an_admin_decides_and_never_an_api_key(gated: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_only_the_owner_decides_and_never_an_api_key(gated: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     from noesis.config import get_settings
 
     monkeypatch.setenv("ALLOW_REGISTRATION", "true")
@@ -160,9 +160,10 @@ def test_only_the_owner_or_an_admin_decides_and_never_an_api_key(gated: TestClie
     assert gated.get("/v1/approvals", headers=carol).json()["data"] == []
     assert gated.post(f"/v1/approvals/{request['id']}", json={"approve": True}, headers=carol).status_code == 404
     assert gated.post(f"/v1/approvals/{request['id']}", json={"approve": True}, headers=bob_key).status_code == 403
-    assert gated.get("/v1/approvals", params={"all": "true"}, headers=bob).status_code == 403
-    assert [r["id"] for r in gated.get("/v1/approvals", params={"all": "true"}).json()["data"]] == [request["id"]]
-    assert gated.post(f"/v1/approvals/{request['id']}", json={"approve": True}).status_code == 200, "an administrator may decide"
+    # the first account is no administrator: it neither sees nor decides another account's requests
+    assert gated.get("/v1/approvals", params={"all": "true"}).json()["data"] == []
+    assert gated.post(f"/v1/approvals/{request['id']}", json={"approve": True}).status_code == 404
+    assert gated.post(f"/v1/approvals/{request['id']}", json={"approve": True}, headers=bob).status_code == 200
     gated.post(f"/v1/runs/{run_id}/cancel", headers=bob)
 
 

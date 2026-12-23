@@ -113,7 +113,6 @@ class MeResponse(BaseModel):
     sub: str
     email: str
     full_name: str | None = None
-    is_admin: bool = False
     roles: list[str]
     jti: str = ""
     issued_at: str = ""
@@ -125,11 +124,11 @@ auth_router = APIRouter(tags=["auth"])
 
 
 def _user_public(user: Any) -> dict[str, Any]:
-    return {"id": str(user.id), "email": user.email, "full_name": user.full_name, "is_admin": bool(user.is_admin)}
+    return {"id": str(user.id), "email": user.email, "full_name": user.full_name}
 
 
 def _issue(jwt: JWTService, user: Any) -> TokenPair:
-    roles = ("admin", "user") if user.is_admin else ("user",)
+    roles = ("user",)
     return TokenPair(
         access_token=jwt.sign(subject=str(user.id), kind="access", roles=roles),
         refresh_token=jwt.sign(subject=str(user.id), kind="refresh", roles=roles),
@@ -179,13 +178,13 @@ async def register(
     if not ok:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"msg": "weak password", "reasons": reasons})
     repo = await user_repo(request)
-    open_, has_users = await _registration_open(repo)
+    open_, _has_users = await _registration_open(repo)
     if not open_:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "registration is closed; ask an admin for an account")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "registration is closed; the operator can open it with ALLOW_REGISTRATION=true")
     email = payload.email.lower()
     if await repo.get_by_email(email) is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "an account with this email already exists")
-    user = await repo.create(User(email=email, full_name=payload.full_name, is_admin=not has_users, hashed_password=hasher.hash(payload.password)))
+    user = await repo.create(User(email=email, full_name=payload.full_name, hashed_password=hasher.hash(payload.password)))
     return _issue(jwt, user)
 
 
@@ -260,7 +259,7 @@ async def me(request: Request, authorization: str | None = Header(default=None))
     from noesis.api.auth import current_user
 
     user = await current_user(request, authorization)
-    out = MeResponse(sub=str(user.id), email=user.email, full_name=user.full_name, is_admin=user.is_admin, roles=list(user.roles))
+    out = MeResponse(sub=str(user.id), email=user.email, full_name=user.full_name, roles=list(user.roles))
     if authorization and authorization.lower().startswith("bearer "):
         try:
             subject = get_jwt_service().decode(authorization.split(maxsplit=1)[1].strip())
@@ -296,7 +295,7 @@ async def refresh(
     user = await (await user_repo(request)).get(user_id)
     if user is None or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="account not found or disabled")
-    roles = ("admin", "user") if user.is_admin else ("user",)
+    roles = ("user",)
     access = jwt.sign(subject=str(user.id), kind="access", roles=roles, extra={"refresh_jti": subject.jti})
     return TokenPair(
         access_token=access,
@@ -398,9 +397,9 @@ async def observability_summary(
     window_s: int = 600,
     authorization: str | None = Header(default=None),
 ) -> ObservabilitySummary:
-    from noesis.api.auth import admin_user
+    from noesis.api.auth import current_user
 
-    await admin_user(request, authorization)
+    await current_user(request, authorization)
     now = time.monotonic()
     cutoff = now - max(1, window_s)
     with _METRICS.lock:

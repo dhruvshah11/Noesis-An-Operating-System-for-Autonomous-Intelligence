@@ -1,7 +1,6 @@
 /** Typed client for every backend route the dashboard uses. */
 import { apiUrl, getAccessToken, HttpError, requestEnvelope, requestJson } from "@/lib/api/http";
 import type {
-  AdminUser,
   AgentInfo,
   ApiKey,
   ApprovalRequest,
@@ -48,18 +47,11 @@ export const api = {
     requestJson<ApiKey>("/v1/auth/api-keys", json({ name, scopes, expires_in_days: expiresInDays })),
   revokeApiKey: (id: string) => requestJson<{ revoked: boolean }>(`/v1/auth/api-keys/${id}`, { method: "DELETE" }),
 
-  // -- administration ----------------------------------------------------------
-  listUsers: async (): Promise<{ users: AdminUser[]; you: string | null }> => {
-    const env = await requestEnvelope<AdminUser[]>("/v1/admin/users", { silent: true });
-    return { users: env.data ?? [], you: (env.meta?.you as string | undefined) ?? null };
-  },
-  createUser: (body: { email: string; password: string; full_name: string | null; is_admin: boolean }) =>
-    requestJson<AdminUser>("/v1/admin/users", { ...json(body), silent: true }),
-  updateUser: (id: string, change: { is_active?: boolean; is_admin?: boolean; full_name?: string | null; password?: string }) =>
-    requestJson<AdminUser>(`/v1/admin/users/${id}`, { ...json(change), method: "PATCH", silent: true }),
+  // -- backup ------------------------------------------------------------------
+  /** A consistent copy of the database (every account's data). */
   downloadBackup: async (): Promise<{ blob: Blob; filename: string }> => {
     const token = getAccessToken();
-    const res = await fetch(apiUrl("/v1/admin/backup"), { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const res = await fetch(apiUrl("/v1/backup"), { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as { error?: string } | null;
       throw new HttpError(res.status, null, body?.error ?? `Could not create a backup (HTTP ${res.status})`);

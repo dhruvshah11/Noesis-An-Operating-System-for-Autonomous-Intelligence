@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import posixpath
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -744,12 +745,12 @@ class CodingAgent(Agent):
         for score, rel, text in scored[: self._MAX_CONTEXT_FILES]:
             if score == 0 and blocks:
                 break
-            if len(text) > per_file:
+            if len(text) > per_file or len(text) > budget:
                 excerpt = self._excerpt(text, words)
                 count = text.count("\n") + 1
                 blocks.append(f'--- {rel} (excerpts of a {count}-line file: change it with "edits", never return the whole file) ---\n{excerpt}')
                 budget -= len(excerpt)
-            elif len(text) <= budget:
+            else:
                 blocks.append(f"--- {rel} ---\n{text}")
                 complete.add(rel)
                 budget -= len(text)
@@ -758,22 +759,39 @@ class CodingAgent(Agent):
         return paths, "\n".join(blocks), complete
 
     def _list_files(self, ctx: AgentRunContext) -> list[str]:
-        r = ctx.tools.invoke("files", {"operation": "tree", "path": "."}, token=ctx.token, capabilities=ctx.capabilities)
+        r = ctx.tools.invoke("files", {"operation": "tree", "path": ".", "limit": 20_000}, token=ctx.token, capabilities=ctx.capabilities)
         if not r.success:
             return []
         return [ln for ln in r.stdout.splitlines() if ln.strip()]
+
+    @staticmethod
+    def _clean_path(raw: Any) -> str | None:
+        """A model-supplied path as one canonical relative path, or ``None`` if it is unusable.
+
+        ``./app.py`` and ``a//b.py`` must mean the same file as ``app.py`` and
+        ``a/b.py``; otherwise the rule about files not seen in full could be
+        sidestepped by spelling the path differently.
+        """
+        text = str(raw or "").strip().replace("\\", "/").lstrip("/")
+        if not text:
+            return None
+        path = posixpath.normpath(text)
+        if path in {".", ""} or path.startswith("../") or path == ".." or path.startswith("/"):
+            return None
+        return path
 
     @staticmethod
     def _clean_files(data: Any) -> tuple[str, list[tuple[str, str]]]:
         if not isinstance(data, dict):
             raise LLMUnavailable("coding JSON was not an object")
         files: list[tuple[str, str]] = []
-        for f in data.get("files") or []:
+        listed = data.get("files")
+        for f in listed if isinstance(listed, list) else []:
             if not isinstance(f, dict):
                 continue
-            path = str(f.get("path") or "").strip().lstrip("/").replace("\\", "/")
+            path = CodingAgent._clean_path(f.get("path"))
             content = f.get("content")
-            if not path or ".." in path.split("/") or not isinstance(content, str):
+            if path is None or not isinstance(content, str):
                 continue
             files.append((path, content if content.endswith("\n") else content + "\n"))
         if not files:
@@ -786,12 +804,13 @@ class CodingAgent(Agent):
         if not isinstance(data, dict):
             raise LLMUnavailable("coding JSON was not an object")
         edits: list[tuple[str, str, str]] = []
-        for e in data.get("edits") or []:
+        listed = data.get("edits")
+        for e in listed if isinstance(listed, list) else []:
             if not isinstance(e, dict):
                 continue
-            path = str(e.get("path") or "").strip().lstrip("/").replace("\\", "/")
+            path = cls._clean_path(e.get("path"))
             find, replace = e.get("find"), e.get("replace")
-            if path and ".." not in path.split("/") and isinstance(find, str) and isinstance(replace, str):
+            if path is not None and isinstance(find, str) and isinstance(replace, str):
                 edits.append((path, find, replace))
         try:
             summary, files = cls._clean_files(data)
@@ -809,7 +828,8 @@ class CodingAgent(Agent):
             start = text.index(find)
             return count, start, start + len(find)
         # Tolerate differences in trailing whitespace: models often drop it when quoting code.
-        wanted = [ln.rstrip() for ln in find.strip("\n").split("\n")]
+        body = find[:-1] if find.endswith("\n") else find
+        wanted = [ln.rstrip() for ln in body.split("\n")]
         lines = text.split("\n")
         stripped = [ln.rstrip() for ln in lines]
         hits = [k for k in range(len(lines) - len(wanted) + 1) if stripped[k : k + len(wanted)] == wanted] if any(wanted) else []
@@ -821,14 +841,19 @@ class CodingAgent(Agent):
             end += 1  # the quoted text ended its last line, so the line break belongs to the match
         return len(hits), start, end
 
-    def _apply_edits(self, ctx: AgentRunContext, edits: list[tuple[str, str, str]], before: dict[str, str]) -> tuple[list[PatchStep], list[str]]:
+    def _apply_edits(
+        self, ctx: AgentRunContext, edits: list[tuple[str, str, str]], before: dict[str, str], done: set[tuple[str, str, str]] | None = None
+    ) -> tuple[list[str], list[str]]:
         """Apply find/replace edits to existing files of any size.
 
         An edit is applied only when its ``find`` text occurs exactly once, so
-        the model cannot change a place it did not mean.  Returns the applied
-        patches and one message per edit that could not be applied.
+        the model cannot change a place it did not mean.  Returns the paths
+        that changed and one message per edit that could not be applied.
+        ``done`` collects applied edits across rounds: a model asked to repair
+        often sends an applied edit again, and that is not a failure.
         """
-        applied: list[PatchStep] = []
+        done = done if done is not None else set()
+        changed: list[str] = []
         failures: list[str] = []
         current: dict[str, str] = {}
         for path, find, replace in edits:
@@ -844,22 +869,28 @@ class CodingAgent(Agent):
                 continue
             count, start, end = self._locate(current[path], find)
             if count == 0:
+                if (path, find, replace) in done:
+                    continue  # sent again after it was applied
                 failures.append(
                     f'{path}: the "find" text is not in the file; copy it exactly, starting with {clip(find.strip().splitlines()[0], 80)!r}'
                 )
             elif count > 1:
                 failures.append(f'{path}: the "find" text occurs {count} times; include more surrounding lines so it is unique')
             else:
-                current[path] = current[path][:start] + replace + current[path][end:]
-                applied.append(PatchStep(target_file=path, operation="edit", original=clip(find, 4000), proposed=clip(replace, 4000)))
-        for path in sorted({pt.target_file for pt in applied}):
+                crlf = "\r\n" in current[path] and "\r\n" not in replace  # keep the file's line endings
+                replace_text = replace.replace("\n", "\r\n") if crlf else replace
+                current[path] = current[path][:start] + replace_text + current[path][end:]
+                done.add((path, find, replace))
+                if path not in changed:
+                    changed.append(path)
+        for path in list(changed):
             res = ctx.tools.invoke(
                 "files", {"operation": "write", "path": path, "content": current[path]}, token=ctx.token, capabilities=ctx.capabilities
             )
             if not res.success:
                 failures.append(f"{path}: could not be written: {res.stderr[:200]}")
-                applied = [pt for pt in applied if pt.target_file != path]
-        return applied, failures
+                changed.remove(path)
+        return changed, failures
 
     @staticmethod
     def _excerpt(text: str, words: set[str], limit: int = 2600) -> str:
@@ -883,19 +914,21 @@ class CodingAgent(Agent):
         head = "Outline (line: definition):\n" + "\n".join(outline) + "\n\n" if outline else ""
         return clip(head, 1200) + clip(body, limit)
 
-    def _write(self, ctx: AgentRunContext, files: list[tuple[str, str]], before: dict[str, str]) -> list[PatchStep]:
-        patches: list[PatchStep] = []
+    def _write(self, ctx: AgentRunContext, files: list[tuple[str, str]], before: dict[str, str]) -> None:
+        """Write whole files, remembering what each path held before this step first touched it."""
         for path, content in files:
             if path not in before:
                 old = ctx.tools.invoke("files", {"operation": "read", "path": path}, token=ctx.token, capabilities=ctx.capabilities)
                 before[path] = old.stdout if old.success else ""
-            res = ctx.tools.invoke("files", {"operation": "write", "path": path, "content": content}, token=ctx.token, capabilities=ctx.capabilities)
+            crlf = "\r\n" in before[path] and "\r\n" not in content  # keep the file's line endings
+            body = content.replace("\n", "\r\n") if crlf else content
+            res = ctx.tools.invoke("files", {"operation": "write", "path": path, "content": body}, token=ctx.token, capabilities=ctx.capabilities)
             if not res.success:
                 raise LLMUnavailable(f"could not write {path}: {res.stderr}")
-            patches.append(
-                PatchStep(target_file=path, operation="write", original=clip(before[path], 4000), proposed=clip(content, 4000), start_line_hint=0)
-            )
-        return patches
+
+    def _read(self, ctx: AgentRunContext, path: str) -> str | None:
+        r = ctx.tools.invoke("files", {"operation": "read", "path": path}, token=ctx.token, capabilities=ctx.capabilities)
+        return r.stdout if r.success else None
 
     def _run_tests(self, ctx: AgentRunContext, paths: list[str]) -> dict[str, Any] | None:
         test_files = [p for p in paths if p.endswith(".py") and (p.split("/")[-1].startswith("test_") or p.split("/")[-1].endswith("_test.py"))]
@@ -928,8 +961,8 @@ class CodingAgent(Agent):
         prompt = f"Overall goal: {goal}\nYour task: {task}\n"
         if in_repository:
             prompt += (
-                "\nThis workspace is an existing git repository. Change only what the task needs. When you change a file, "
-                "return its complete content with everything else kept exactly as it is. Put new tests next to the existing ones.\n"
+                '\nThis workspace is an existing git repository. Change only what the task needs, with "edits" wherever you can. '
+                "If you return a whole file, keep everything else in it exactly as it is. Put new tests next to the existing ones.\n"
             )
         if state.get("target_file"):
             prompt += f"Target file: {state['target_file']}\n"
@@ -943,30 +976,41 @@ class CodingAgent(Agent):
         summary, files, edits = self._clean_reply(data)
         known = set(existing)
         protected: list[str] = []
+        before: dict[str, str] = {}  # what each touched path held before this step ("" = new file)
+        touched: list[str] = []
+        mine: set[str] = set()  # written whole by this step, so it may write them whole again
+        applied_edits: set[tuple[str, str, str]] = set()
 
-        def guard(candidates: list[tuple[str, str]], allowed: set[str]) -> list[tuple[str, str]]:
+        def guard(candidates: list[tuple[str, str]]) -> list[tuple[str, str]]:
             """In a repository, an existing file may only be replaced whole if the model saw all of it."""
             if rewritable is None:
                 return candidates
-            blocked = sorted(p for p, _ in candidates if p in known and p not in allowed)
+            allowed = rewritable | mine
+            # "Existing" is checked on disk, not only against the listing the model was given.
+            blocked = sorted(p for p, _ in candidates if p not in allowed and (p in known or self._read(ctx, p) is not None))
             protected.extend(b for b in blocked if b not in protected)
             return [(p, c) for p, c in candidates if p not in blocked]
 
-        files = guard(files, rewritable or set())
-        before: dict[str, str] = {}
-        patches = self._write(ctx, files, before)
-        edit_patches, failures = self._apply_edits(ctx, edits, before)
-        patches += edit_patches
-        written = sorted({*(p for p, _ in files), *(pt.target_file for pt in edit_patches)})
-        if not written and not failures and protected:
+        def apply(reply_files: list[tuple[str, str]], reply_edits: list[tuple[str, str, str]]) -> list[str]:
+            """Carry out one reply.  Only what this reply names is written: earlier work stays as it is on disk."""
+            reply_files = guard(reply_files)
+            self._write(ctx, reply_files, before)
+            mine.update(p for p, _ in reply_files)
+            changed, failed = self._apply_edits(ctx, reply_edits, before, applied_edits)
+            touched.extend(p for p in [*(p for p, _ in reply_files), *changed] if p not in touched)
+            return failed
+
+        failures = apply(files, edits)
+        if not touched and not failures and protected:
             raise LLMUnavailable(f"the model tried to rewrite file(s) it had not seen in full: {', '.join(protected)}")
         attempts = 1
-        test_result = self._run_tests(ctx, self._list_files(ctx)) if written else None
+        test_result = self._run_tests(ctx, self._list_files(ctx)) if touched else None
         while attempts <= self._MAX_REPAIRS and (failures or (test_result is not None and not test_result["ok"] and not test_result.get("denied"))):
             attempts += 1
-            current = "\n".join(f"--- {p} ---\n{clip(c, 2500)}" for p, c in files)
-            edited = sorted({pt.target_file for pt in edit_patches})
-            feedback = f"Files you wrote:\n{current}\n" if current else ""
+            # Show the files as they are now, not as they were first written.
+            current = "\n".join(f"--- {p} ---\n{clip(self._read(ctx, p) or '', 2500)}" for p in touched if p in mine)
+            edited = [p for p in touched if p not in mine]
+            feedback = f"Files you wrote (current content):\n{current}\n" if current else ""
             if edited:
                 feedback += f"\nEdits already applied to: {', '.join(edited)}\n"
             if failures:
@@ -979,19 +1023,21 @@ class CodingAgent(Agent):
                 summary2, fixed, more_edits = self._clean_reply(data)
             except LLMUnavailable:
                 break
-            fixed = guard(fixed, (rewritable or set()) | {p for p, _ in files})
             summary = summary2 or summary
-            merged = dict(files)
-            merged.update(dict(fixed))
-            files = list(merged.items())
-            patches = self._write(ctx, files, before) + edit_patches
-            more_patches, failures = self._apply_edits(ctx, more_edits, before)
-            edit_patches += more_patches
-            patches += more_patches
-            written = sorted({*written, *(p for p, _ in fixed), *(pt.target_file for pt in more_patches)})
-            test_result = self._run_tests(ctx, self._list_files(ctx)) if written else None
-        if not written:
+            failures = apply(fixed, more_edits)
+            test_result = self._run_tests(ctx, self._list_files(ctx)) if touched else None
+        if not touched:
             raise LLMUnavailable("no change could be applied: " + ("; ".join(failures)[:600] or "the model returned nothing usable"))
+        written = sorted(touched)
+        patches = [
+            PatchStep(
+                target_file=p,
+                operation="write" if p in mine else "edit",
+                original=clip(before.get(p, ""), 4000),
+                proposed=clip(self._read(ctx, p) or "", 4000),
+            )
+            for p in written
+        ]
         if test_result is None:
             status, confidence, test_line = TaskStatus.SUCCESS, 0.6, "No tests were run."
         elif test_result["ok"]:
