@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -483,7 +484,7 @@ def test_git_is_never_given_configuration_from_outside_the_repository() -> None:
     from noesis.tools import git_env, is_git_dir
 
     env = git_env()
-    assert env["GIT_CONFIG_GLOBAL"] == env["GIT_CONFIG_SYSTEM"] == "/dev/null"
+    assert env["GIT_CONFIG_GLOBAL"] == env["GIT_CONFIG_SYSTEM"] == os.devnull
     assert env["HOME"] == env["XDG_CONFIG_HOME"] == "/nonexistent" and env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert all(is_git_dir(name) for name in (".git", ".GIT", ".Git", ".git.", ".git ", ".GIT. ."))
     assert not any(is_git_dir(name) for name in (".github", "git", ".gitignore", ".gitattributes", "x.git"))
@@ -541,7 +542,8 @@ def test_executable_files_stay_executable_and_test_leftovers_stay_out_of_the_pat
         zf.writestr("app.py", "x = 1\n")
     assert _upload_zip(test_client, conv, buffer.getvalue()).status_code == 201
     workspace = test_client.app.state.services[1].workspace_for(conv)  # type: ignore[attr-defined]
-    assert (workspace / "run.sh").stat().st_mode & 0o111 and not (workspace / "app.py").stat().st_mode & 0o111
+    if os.name != "nt":  # Windows has no executable bit
+        assert (workspace / "run.sh").stat().st_mode & 0o111 and not (workspace / "app.py").stat().st_mode & 0o111
     (workspace / "__pycache__").mkdir()
     (workspace / "__pycache__" / "app.cpython-312.pyc").write_bytes(b"\x00\x01binary")
     (workspace / ".coverage").write_bytes(b"\x00SQLite")
