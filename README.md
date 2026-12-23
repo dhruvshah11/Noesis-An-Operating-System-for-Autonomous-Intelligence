@@ -2,9 +2,10 @@
 
 # Noesis
 
-**A self-hosted agent runtime you can actually inspect: it plans, writes and tests code, and answers from your documents, with every agent action checked by a capability kernel.**
+**An offline software engineer and document assistant that runs on a box you own.**
+Twelve agents plan, write and test code, and answer from your documents. Every action they take is checked by a capability kernel and written to a tamper-evident audit log.
 
-Use it from the dashboard, from any **OpenAI-compatible client**, or as an **MCP server** inside your editor or assistant.
+Use it from the dashboard, from your terminal (`noesis code "fix the bug"`), from any **OpenAI-compatible client**, or as an **MCP server** inside your editor.
 Runs on a laptop, a server, or an **NVIDIA Jetson Orin** with a local model. No cloud account needed.
 
 Created by **Dhruv Shah**.
@@ -15,7 +16,7 @@ Created by **Dhruv Shah**.
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](backend/pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Quick start](#quick-start-docker) · [Use it from your tools](#use-it-from-your-tools) · [How a run works](#how-a-run-works) · [Architecture](#architecture) · [Jetson Orin](#nvidia-jetson-orin)
+[Quick start](#quick-start-docker) · [Offline software engineer](#an-offline-software-engineer) · [Use it from your tools](#use-it-from-your-tools) · [How a run works](#how-a-run-works) · [Jetson Orin](#nvidia-jetson-orin) · [Known limits](#known-limits)
 
 <img src="docs/assets/orchestration.png" alt="A finished run: the orchestrator at the centre with the eleven other agents around it, all ticked, next to the list of what each one did" width="880">
 
@@ -25,17 +26,16 @@ Created by **Dhruv Shah**.
 
 ## Why Noesis
 
-- **Your data stays on your machine.** A local model through [Ollama](https://ollama.com), SQLite for storage, no external service required. Hosted models are an option, not a dependency.
-- **Twelve agents, each with a job, and you can watch them do it.** Every run is carried out by an orchestrator and eleven specialists. The dashboard shows them light up as they work and lists what each one actually did.
-- **Agents that check their own work.** The coding agent writes complete files into a sandboxed workspace, runs `pytest` on them and repairs failures. A failing test is reported as a failed step, not papered over.
+- **Your code and documents stay on your machine.** A local model through [Ollama](https://ollama.com), SQLite for storage, no external service required. Hosted models are an option, not a dependency.
+- **It works on real projects.** Run `noesis code "<task>"` in any git repository, upload a project as a zip, or attach a repository in a chat. The agents change the code, run the tests, review the diff and hand you a patch. Nothing is committed or pushed for you ([offline software engineer](#an-offline-software-engineer)).
+- **Agents that check their own work.** The coding agent runs `pytest` on what it wrote and repairs failures. A failing test is reported as a failed step, not papered over.
+- **Twelve agents, each with a job, and you can watch them do it.** The dashboard shows them light up as they work and lists what each one actually did.
 - **Answers from your documents, with citations.** Upload PDF, DOCX, Markdown, HTML or CSV; retrieval is hybrid (BM25 + embeddings) and every claim points back to a passage.
-- **Nothing happens off the record.** Each agent gets only the capabilities its job needs. Every model call, tool call, search and memory access is a kernel syscall: checked, and written to a permanent, hash-chained [audit log](#audit-log) together with who was behind it. Calls outside the capability table are denied and logged.
-- **It plugs into the tools you already use.** An OpenAI-compatible API and an MCP server ship in the box, so scripts, editors and agent frameworks can use your documents, memory and agents with a personal API key.
+- **Nothing happens off the record.** Each agent gets only the capabilities its job needs. Every model call, tool call, search and memory access is a kernel syscall: checked, and written to a permanent, hash-chained [audit log](#audit-log) together with who was behind it.
 - **A person can be in the loop.** List the actions that need a human yes ([approval gates](#approval-gates)); the kernel pauses them until you approve or deny in the dashboard.
-- **It works on your code, not just toy files.** Attach a git repository to a chat and get the agents' changes back as a patch that was tested before you saw it ([repository work](#an-offline-software-engineer)).
 - **Generated code runs in a sandbox, and runs survive a restart.** Tests execute with no network and a read-only filesystem where the host allows it; a run interrupted by a restart continues from its last finished step.
-- **Least privilege for every tool you connect.** An API key can be limited to exactly what a tool needs (say, search documents but never write memory or start agents) and given an expiry date. The limit is enforced by the kernel, not just by the route.
-- **Small enough to read.** One FastAPI service and one Next.js dashboard. Strict mypy, 400+ backend tests and 100+ frontend tests run in CI on Linux and Windows.
+- **It plugs into the tools you already use.** An OpenAI-compatible API and an MCP server ship in the box. An API key can be limited to exactly what a tool needs and given an expiry date; the limit is enforced by the kernel, not just by the route.
+- **Small enough to read.** One FastAPI service and one Next.js dashboard. Strict mypy, 500+ backend tests and 140+ frontend tests run in CI on Linux and Windows.
 
 ## Quick start (Docker)
 
@@ -52,6 +52,8 @@ docker compose up -d --build
 ```
 
 Open <http://localhost:3000>. The first visit creates your account (or set `ADMIN_EMAIL` / `ADMIN_PASSWORD` in `.env`). The `ollama-pull` service downloads `qwen2.5-coder:7b` and `nomic-embed-text` in the background; the API picks the model up automatically when the download finishes (Settings shows the status).
+
+Then try it: open **Chat**, ask for something small ("write a module that parses ISO-8601 durations, with tests"), and watch the agents work. Upload a document under **Documents** and ask a question about it to see cited answers.
 
 NVIDIA GPU on a Linux/Windows machine:
 
@@ -179,14 +181,41 @@ When an agent makes a matching call, the kernel pauses it and every dashboard pa
 
 Give Noesis a project and a task in plain words. The agents read the relevant code, change it, run the tests in the sandbox, review the change, and hand you a patch. With a local model, none of it needs the internet.
 
-**From your terminal**, inside any git repository, while Noesis is running:
+**From your terminal.** Install the command once, from a checkout of this repository (a virtual environment is recommended):
+
+```bash
+pip install ./backend
+```
+
+Then, inside any git repository, while Noesis is running:
 
 ```bash
 export NOESIS_API_KEY=nsk_...        # a full-access key from Settings → API keys
-noesis code "with_tax subtracts the tax instead of adding it; fix it and add a test"
+noesis code "add a mathx module with add and mean functions, and pytest tests"
 ```
 
-The command sends the project to your Noesis as a zip (tracked files and untracked files that are not ignored; ignored files such as `.env` stay where they are), prints each agent's stage as it happens, then inspects the patch on your machine and applies it to your working tree. A patch that does not apply cleanly, creates a symbolic link, or writes files your `.gitignore` hides is saved as `noesis-changes.patch` instead of being applied. Nothing is committed: review with `git diff`. `--no-apply` only saves `noesis-changes.patch`; `--server` points at a Noesis on another machine, for example your Jetson.
+```text
+Sending 2 file(s) from demo to http://localhost:8000 (0 KB)
+Agents at work:
+  ▸ planner: Break the goal into steps
+    ✓ 3 step(s): research → coding → reflection.
+  ▸ coding: Write mathx.py with add() and mean() plus pytest tests
+    ✓ coding: Implemented add() and mean() with pytest tests. Tests passed (3 passed) after 1 attempt(s).
+  ▸ reflection: Review the combined results against the goal; flag gaps or errors.
+    ✓ reflection: The work addresses the goal; tests cover the edge case.
+  ▸ tool: Collect the changes as a patch
+    ✓ 2 file(s) changed, 29 insertion(s), 0 deletion(s).
+  ...
+Run succeeded; verdict: signoff
+2 file(s) changed:
+  mathx.py (+13 −0)
+  tests/test_mathx.py (+16 −0)
+Applied to your working tree. Review with: git diff   (new files: git status)
+```
+
+(Shortened output of a real run against the scripted demo model; with your own model the wording and the code will differ.)
+
+The command sends the project to your Noesis as a zip (tracked files and untracked files that are not ignored; ignored files such as `.env` stay where they are), prints each agent's stage as it happens, then inspects the patch on your machine and applies it to your working tree. A patch that does not apply cleanly, creates a symbolic link, or writes files your `.gitignore` hides is saved as `noesis-changes.patch` instead of being applied. Nothing is committed: review with `git diff`. `--no-apply` only saves `noesis-changes.patch`; `--server` (or `NOESIS_URL`) points at a Noesis on another machine, for example `http://<jetson-ip>:8000`.
 
 **From the dashboard**, the **Repository** card in a chat takes a project three ways:
 
@@ -235,10 +264,10 @@ You give Noesis a goal ("write a module that parses ISO-8601 durations, with tes
 | Plan | **Planner** | Splits the goal into 2–6 steps and assigns each to a specialist | yes |
 | | **Orchestrator** | Sorts the steps by their dependencies into waves and dispatches them | no |
 | Work | **Research** | Works out the approach | yes |
-| | **Coding** | Writes complete files into a sandboxed workspace, runs `pytest`, repairs failures (up to twice) | yes |
+| | **Coding** | Writes new files and makes targeted edits to existing ones in the workspace, runs `pytest` in the sandbox, repairs failures (up to twice) | yes |
 | | **RAG**, **Memory**, **Tool** | Answer from documents with citations, recall or store facts, use workspace tools, when the plan calls for them | when assigned |
-| Review | **Reflection** | Reviews the combined results for gaps | yes |
-| | **Tool** | Takes stock of the workspace: which files exist, which this run wrote | no |
+| Review | **Reflection** | Reviews the combined results for gaps; in a repository it reads the actual `git diff` | yes |
+| | **Tool** | Takes stock of the workspace: which files exist, which this run wrote; in a repository, collects the changes as a patch | no |
 | | **Executor** | Writes the final answer from the step results | yes |
 | | **Judge** | Checks the answer against what was actually done; an answer that hides a failed step or is empty loses to a factual digest of the results | no |
 | | **Critic** | Scores the answer | yes |
@@ -375,7 +404,7 @@ OpenAPI docs at `/docs` when `APP_ENV` is not `production`. Routes are under `/v
 |---|---|
 | Auth | `GET /auth/status`, `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `GET /auth/me` |
 | API keys | `GET/POST /auth/api-keys` (`scopes`, `expires_in_days`), `DELETE /auth/api-keys/{id}` (dashboard session only: a key cannot manage keys) |
-| Approvals | `GET /approvals` (`all`, `history`), `POST /approvals/{id}` (dashboard session only) |
+| Approvals | `GET /approvals` (`history`), `POST /approvals/{id}` (dashboard session only) |
 | Repository | `GET/POST/DELETE /conversations/{id}/repository`, `POST /conversations/{id}/repository/upload` (zip), `GET /conversations/{id}/repository/diff` |
 | Backup | `GET /backup` (dashboard session only: a key cannot download the database) |
 | Audit log | `GET /audit` (`outcome`, `kind`, `actor`, `before_seq`, `all`), `GET /audit/verify`, `GET /audit/export` |
